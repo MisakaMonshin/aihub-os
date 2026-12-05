@@ -1,5 +1,10 @@
 # AIHub-OSS — Zero-Dependency Multi-Provider AI Router, SSE Gateway, MCP Server & Evaluation Harness
 
+[![CI](https://github.com/MisakaMonshin/aihub-os/actions/workflows/ci.yml/badge.svg)](https://github.com/MisakaMonshin/aihub-os/actions/workflows/ci.yml)
+![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)
+![Dependencies: Zero](https://img.shields.io/badge/dependencies-zero%20(stdlib%20only)-brightgreen)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 **AIHub-OSS** is a lightweight, self-contained **Python 3.12 standard-library** AI orchestration hub built for reliable multi-model engineering workflows across **xAI Grok**, **OpenAI**, **DeepSeek**, **OpenRouter**, **StepFun**, **local Ollama**, **OpenCode CLI**, and custom OpenAI-compatible endpoints.
 
 > 简体中文简介：零三方依赖（纯 Python 3.12 标准库）的多模型智能路由网关与工程协作中枢，原生支持 **xAI Grok**、OpenAI、DeepSeek、Ollama 与 OpenCode，内置语义档位降级与熔断器、文件锁原子账本、OpenAI 兼容 SSE 网关、12 工具 stdio MCP Server、两阶段并行审查（含 **Goldfish 零历史盲审**）及 `maj@k` 客观基准评测套件。

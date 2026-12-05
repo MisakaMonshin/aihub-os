@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aihub-oss"
+version = "2.2.0"
+description = "Zero-dependency multi-provider AI semantic router, OpenAI-compatible SSE gateway, stdio MCP server, hierarchical multi-agent squad engine, and objective benchmark harness."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "MisakaMonshin", email = "244543690+MisakaMonshin@users.noreply.github.com" }]
+requires-python = ">=3.12"
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/MisakaMonshin/aihub-os"
+Repository = "https://github.com/MisakaMonshin/aihub-os"
+
+[project.scripts]
+aihub = "scripts.agent_hub:main"
+aihub-serve = "scripts.openai_proxy:main"
+aihub-mcp = "scripts.aihub_mcp:main"
+aihub-bench = "scripts.eval_bench:main"
+aihub-sync = "scripts.sync_skills:main"

@@ -1,0 +1,35 @@
+# Runtime state & logs
+state/
+academy/archive/
+benchmarks/*/per_target/
+.screenshots/
+
+# Secrets & environment config
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.secret
+*credentials*
+*auth.json*
+*.info
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db
+*.bak
+*.log
+*.tmp

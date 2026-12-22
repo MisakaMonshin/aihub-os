@@ -118,6 +118,12 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 
 ---
 
+## Guides & Ecosystem Integrations
+
+- [**Gemini Local MCP + Tailscale Funnel 加固版使用指南**](docs/GEMINI_LOCAL_MCP_GUIDE.md) — Connect Gemini Web/Desktop/Mobile securely to a single local project directory on port `:8788` (alongside AIHub-OSS `:8787`) with OAuth 2.1 (PKCE `S256`), rate limiting, path sandboxing, Windows tray controls, and encoding hygiene tips.
+
+---
+
 ## Verification & Offline Test Suite
 
 All tests run 100% offline with zero network calls or API keys required:

@@ -141,16 +141,13 @@ curl.exe -i -X POST https://<your-device>.<tailnet>.ts.net/local-admin/revoke-al
   tailscale funnel --https=443 off
   ```
 
-### 4.7 可选：搭配官方 `@google/gemini-cli` 实现双端直连
-除了云端网页/App 通过 MCP **拉取**本地项目，若希望本地编排器也能从终端**主动调用** Gemini，可安装 Google 官方开源 CLI：
+### 4.7 关于官方 `@google/gemini-cli` 的重要踩坑说明（个人 OAuth 已退场）
+> **实测避坑（2026-12）**：Google 已停止旧版 `@google/gemini-cli` 对**个人账号（Free / Google AI Pro / Google AI Ultra）**的 `Sign in with Google` 登录支持——浏览器虽然会显示「身份验证成功」，但终端会报错：
+> `This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google`
 
-```powershell
-npm install -g @google/gemini-cli
-# 若需经本地代理完成首次 OAuth 登录：
-$env:HTTP_PROXY="http://127.0.0.1:7897"
-$env:HTTPS_PROXY="http://127.0.0.1:7897"
-gemini
-```
+因此：
+- **个人账号用户**：无需再安装旧版 `@google/gemini-cli`，直接通过本文的 **Gemini 网页/App + `Gemini Local Mcp`** 配合 `GEMINI_TASK.md` 文件信箱接力，与 **Antigravity** 协同即可吃满独立额度。
+- **持有 API Key 或企业/Cloud 许可的用户**：仍可使用 `npm install -g @google/gemini-cli`，并选择 **Gemini API Key** 或配置 `GOOGLE_CLOUD_PROJECT`（Vertex AI / Enterprise）认证。
 
 ---
 

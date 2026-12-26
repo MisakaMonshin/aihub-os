@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aihub-oss"
-version = "2.2.0"
+version = "2.3.0"
 description = "Zero-dependency multi-provider AI semantic router, OpenAI-compatible SSE gateway, stdio MCP server, hierarchical multi-agent squad engine, and objective benchmark harness."
 readme = "README.md"
 license = { text = "MIT" }

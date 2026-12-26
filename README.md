@@ -53,6 +53,9 @@ flowchart LR
   - Includes a **`goldfish`** preset that strips author narratives and passes only line-numbered file slices/diffs and objective criteria to prevent confirmation bias.
 - **SSRF-Safe Multimodal Engine (`multimodal.py`)**:
   - Validates local raster images via magic bytes (`PNG`/`JPEG`/`GIF`/`WEBP`/`BMP`), enforces 15 MB / 4-image caps, rejects remote `http(s)://`/`file://` input URLs to eliminate SSRF, and writes generated outputs atomically.
+- **Upstream Risk-Control & Privacy Preflight Guard (`upstream_guard.py`)**:
+  - Zero-dependency per-channel policy guard enforcing concurrency caps, sliding per-minute rate limits, synthetic-probe blocking, and generation-fenced half-open circuit recovery (with conservative fail-closed handling on clock errors).
+  - Includes `redact_sensitive()` / `redact_obj()` and `preflight_prompt_privacy()` / `assert_privacy_clean()` to catch accidental secret leaks before outbound dispatch without echoing matched tokens.
 - **Objective Calibration Benchmark Harness (`eval_bench.py` + `benchmarks/golden_v1.json`)**:
   - Runs 40-task deterministic checks across coding, reasoning, structured JSON, and adversarial formatting, measuring pass rate, `maj@k`, simulated `<tool_call>` leak detection, and latency.
 
@@ -120,6 +123,7 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 
 ## Guides & Ecosystem Integrations
 
+- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — Version history and milestone release notes (v2.2.0 → v2.3.0).
 - [**Gemini Local MCP + Tailscale Funnel 加固版使用指南**](docs/GEMINI_LOCAL_MCP_GUIDE.md) — Connect Gemini Web/Desktop/Mobile securely to a single local project directory on port `:8788` (alongside AIHub-OSS `:8787`) with OAuth 2.1 (PKCE `S256`), rate limiting, path sandboxing, Windows tray controls, and encoding hygiene tips.
 
 ---

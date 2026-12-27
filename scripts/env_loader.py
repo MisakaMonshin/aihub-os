@@ -16,8 +16,17 @@ def load_env():
             if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
                 continue
             value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-                value = value[1:-1]
+            if value[:1] in '"\'':
+                quote = value[0]
+                end = value.find(quote, 1)
+                if end != -1:
+                    rest = value[end + 1 :].strip()
+                    if rest == "" or rest.startswith("#"):
+                        value = value[1:end]
+                    elif len(value) >= 2 and value[0] == value[-1]:
+                        value = value[1:-1]
+                elif len(value) >= 2 and value[0] == value[-1]:
+                    value = value[1:-1]
             else:
                 value = value.split(" #", 1)[0].rstrip()
             os.environ.setdefault(key, value)

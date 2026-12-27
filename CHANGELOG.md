@@ -5,6 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 > 简体中文：`AIHub-OSS` 公开开源版更新记录（按版本倒序，零密钥、零隐私）。
 
+## [2.5.1] - 2026-12-27
+
+### Fixed
+- Stop the privacy preflight Bearer check from blocking ordinary English phrases such as `Bearer authentication`, while still blocking credential-like Bearer tokens and CJK-prefixed Bearer secrets.
+- Resolve `aihub --files` relative to the current working directory when no base directory is passed, and keep rejecting paths that escape that root.
+- Choose the image model registered for the requested platform when `generate_image` is called with `model=None`.
+- Strip inline comments after quoted `.env` values, including `KEY="val" # comment`.
+- Replace private bridge names in the `cn_05` golden example with public module names.
+
 ## [2.5.0] - 2026-12-27
 
 ### Security

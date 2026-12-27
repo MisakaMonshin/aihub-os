@@ -343,6 +343,7 @@ def _prepare_prompt(prompt, role, context_files, output_format, inline_only):
         prompt = agent_hub.build_worker_prompt(
             task=prompt, role=role, context_files=context_files,
             output_format=output_format, inline_only=inline_only,
+            base_dir=str(Path.cwd().resolve()),
         )
         upstream_guard.assert_privacy_clean(prompt)
         return dict(prompt=prompt, role=None, context_files=None, output_format=None, inline_only=False)

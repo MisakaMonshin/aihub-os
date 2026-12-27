@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Multi-Model Objective Calibration Benchmark Runner for AIHub v2.5.0."""
+"""Multi-Model Objective Calibration Benchmark Runner for AIHub v2.5.1."""
 
 from __future__ import annotations
 
-__version__ = "2.5.0"
+__version__ = "2.5.1"
 
 import argparse
 import concurrent.futures

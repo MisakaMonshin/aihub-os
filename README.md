@@ -124,7 +124,7 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 
 ## Guides & Ecosystem Integrations
 
-- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — Version history and milestone release notes (v2.2.0 → v2.5.0).
+- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — Version history and milestone release notes (v2.2.0 → v2.5.1).
 - [**Gemini Local MCP + Tailscale Funnel 加固版使用指南**](docs/GEMINI_LOCAL_MCP_GUIDE.md) — External companion local-project guide, retained for convenience; its implementation is not core source owned by this repository. Connect Gemini Web/Desktop/Mobile securely to a single local project directory on port `:8788` (alongside AIHub-OSS `:8787`) with OAuth 2.1 (PKCE `S256`), rate limiting, path sandboxing, Windows tray controls, and encoding hygiene tips.
 
 ---

@@ -131,7 +131,7 @@ _PRIVACY_PREFLIGHT_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("private_key_pem", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
     ("jwt_token", re.compile(r"eyJ[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{4,}")),
     ("api_key_sk", re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{12,}", re.IGNORECASE)),
-    ("bearer_header", re.compile(r"Bearer\s+[A-Za-z0-9._~+/=-]{6,}", re.IGNORECASE)),
+    ("bearer_header", None),  # evaluated by _bearer_header_finding
     (
         "credential_assignment",
         re.compile(
@@ -150,6 +150,40 @@ _PRIVACY_PREFLIGHT_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+
+_BEARER_CANDIDATE_RE = re.compile(r"Bearer\s+([A-Za-z0-9._~+/=-]+)", re.IGNORECASE)
+_BEARER_TRAILING_PUNCT = ".,;:!?)]}\"'"
+
+
+def _bearer_token_is_secret(token: str) -> bool:
+    """True for credential-like Bearer values; false for ordinary English words."""
+    stripped = token.rstrip(_BEARER_TRAILING_PUNCT)
+    if len(stripped) < 6:
+        return False
+    if any(ch.isdigit() for ch in stripped):
+        return True
+    if any(ch in "._~+/=-" for ch in stripped):
+        return True
+    if not stripped.isalpha():
+        return True
+    has_lower = any(ch.islower() for ch in stripped)
+    has_upper = any(ch.isupper() for ch in stripped)
+    if has_lower and has_upper:
+        title_case = stripped[0].isupper() and stripped[1:].islower()
+        if not title_case:
+            flips = sum(a.islower() != b.islower() for a, b in zip(stripped, stripped[1:]))
+            if flips >= 2 and len(stripped) >= 8:
+                return True
+    vowels = sum(ch.lower() in "aeiouy" for ch in stripped)
+    if len(stripped) >= 10 and vowels == 0:
+        return True
+    return False
+
+
+def _bearer_header_finding(text: str) -> bool:
+    return any(_bearer_token_is_secret(match.group(1)) for match in _BEARER_CANDIDATE_RE.finditer(text))
+
+
 class PrivacyPreflightError(PermissionError):
     """Raised when outbound prompt text or shared-file content contains potential secrets."""
 
@@ -164,7 +198,11 @@ def preflight_prompt_privacy(text: str) -> Tuple[bool, Tuple[str, ...]]:
     raw = str(text or "")
     hits: List[str] = []
     for label, pat in _PRIVACY_PREFLIGHT_PATTERNS:
-        if pat.search(raw):
+        if label == "bearer_header":
+            if _bearer_header_finding(raw):
+                hits.append(label)
+            continue
+        if pat is not None and pat.search(raw):
             hits.append(label)
     return (len(hits) == 0, tuple(hits))
 

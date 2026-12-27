@@ -288,7 +288,17 @@ def generate_image(
     if images:
         raise NotImplementedError("Image editing is not supported; input images cannot be ignored.")
     mode = "edit" if images else "gen"
-    candidates = [(platform.strip().lower(), model or IMAGE_GEN_CHAINS[mode][0][1])] if platform else [(p, model or m) for p, m, _ in IMAGE_GEN_CHAINS[mode]]
+    if platform:
+        plat = platform.strip().lower()
+        default_model = next(
+            (m for chain in [IMAGE_GEN_CHAINS[mode], *IMAGE_GEN_CHAINS.values()] for p, m, _ in chain if p == plat),
+            None,
+        )
+        if not model and not default_model:
+            raise ValueError(f"No image model registered for platform {plat!r}.")
+        candidates = [(plat, model or default_model)]
+    else:
+        candidates = [(p, model or m) for p, m, _ in IMAGE_GEN_CHAINS[mode]]
 
     errors: List[str] = []
     for plat, mod in candidates:

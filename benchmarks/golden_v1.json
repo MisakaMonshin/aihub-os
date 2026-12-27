@@ -430,9 +430,9 @@
       "id": "cn_05",
       "category": "chinese_structured_synthesis",
       "difficulty": "easy",
-      "prompt": "将下面 3 条零散日志整理为一个仅含 3 列表头 `| 时间 | 组件 | 根因 |` 和 3 行数据的 Markdown 表格：\n1) 06:10 zcode_bridge：600s 推理超时\n2) 06:22 workbuddy_bridge：桌面端重加密 .info\n3) 06:35 sync_skills：目标文件夹为 NTFS 联接点",
+      "prompt": "将下面 3 条零散日志整理为一个仅含 3 列表头 `| 时间 | 组件 | 根因 |` 和 3 行数据的 Markdown 表格：\n1) 06:10 openai_proxy：600s 推理超时\n2) 06:22 router：桌面端重加密 .info\n3) 06:35 sync_skills：目标文件夹为 NTFS 联接点",
       "checks": {
-        "regex_all": ["\\|\\s*时间\\s*\\|", "zcode_bridge", "workbuddy_bridge", "sync_skills"]
+        "regex_all": ["\\|\\s*时间\\s*\\|", "openai_proxy", "router", "sync_skills"]
       }
     },
     {

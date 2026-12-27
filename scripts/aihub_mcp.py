@@ -22,7 +22,7 @@ else:
     import squad
 
 
-SERVER_INFO = {"name": "aihub-oss", "version": "2.5.0"}
+SERVER_INFO = {"name": "aihub-oss", "version": "2.5.1"}
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 
 CREW_PRESETS: Dict[str, List[str]] = {

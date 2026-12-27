@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-AIHub-OSS Unified Multi-Provider Dispatcher & CLI (v2.5.0)
+AIHub-OSS Unified Multi-Provider Dispatcher & CLI (v2.5.1)
 =================================================
 Zero-dependency Python 3.12 router and orchestrator across:
 - xAI Grok (`xai`)
@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(BASE_DIR)
 
-__version__ = "2.5.0"
+__version__ = "2.5.1"
 
 ROLE_PRESETS: Dict[str, str] = {
     "reviewer": (
@@ -107,7 +107,7 @@ def parse_file_spec(spec: Union[str, Tuple[str, Optional[int], Optional[int]], D
 
 
 def _resolve_context_path(raw_path: str, base_dir: Optional[str] = None) -> Path:
-    root = Path(base_dir or REPO_ROOT).resolve()
+    root = Path(base_dir or Path.cwd()).resolve()
     candidate = (root / raw_path).resolve()
     if not candidate.is_relative_to(root):
         raise PermissionError("Context path escapes root")

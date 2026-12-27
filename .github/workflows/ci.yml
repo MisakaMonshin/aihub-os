@@ -30,3 +30,13 @@ jobs:
 
       - name: Run offline unit & integration tests
         run: python -B -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Prepare build tools
+        run: python -B -m pip install "setuptools>=68" wheel
+
+      - name: Install package offline
+        run: python -B -m pip install --no-index --no-deps --no-build-isolation .
+
+      - name: Smoke test installed CLI
+        working-directory: ${{ runner.temp }}
+        run: aihub --status --offline

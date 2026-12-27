@@ -6,21 +6,19 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-from pathlib import Path
 import sys
 from typing import Any, Dict, List, Optional
 
 
-SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, SCRIPTS_DIR)
-
-import academy
-import agent_hub
-import ledger
-import multimodal
-import router
-import squad
+if __package__:
+    from . import academy, agent_hub, ledger, multimodal, router, squad
+else:
+    import academy
+    import agent_hub
+    import ledger
+    import multimodal
+    import router
+    import squad
 
 
 SERVER_INFO = {"name": "aihub-oss", "version": "2.2.0"}
@@ -33,7 +31,7 @@ CREW_PRESETS: Dict[str, List[str]] = {
     "flagship": ["xai:grok-3", "openai:gpt-4.1", "deepseek:deepseek-reasoner"],
 }
 
-_PLATFORMS = ["xai", "openai", "deepseek", "openrouter", "ollama", "opencode", "stepcode", "custom"]
+_PLATFORMS = ["xai", "openai", "deepseek", "openrouter", "ollama", "opencode", "stepfun", "custom"]
 
 TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {

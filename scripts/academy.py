@@ -13,8 +13,11 @@ import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional, Sequence
 
-import multimodal
-import router
+if __package__:
+    from . import multimodal, router
+else:
+    import multimodal
+    import router
 
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent

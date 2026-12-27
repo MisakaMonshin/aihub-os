@@ -10,7 +10,6 @@ import json
 import os
 from pathlib import Path
 import socket
-import sys
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -19,13 +18,13 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import uuid
 
-SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, SCRIPTS_DIR)
-
-import agent_hub
-import multimodal
-import router
+if __package__:
+    from . import agent_hub, multimodal, router, upstream_guard
+else:
+    import agent_hub
+    import multimodal
+    import router
+    import upstream_guard
 
 
 DEFAULT_HOST = os.environ.get("AIHUB_PROXY_HOST", "127.0.0.1")
@@ -45,7 +44,7 @@ EXPOSED_MODELS: List[Dict[str, str]] = [
     {"id": "opencode/deepseek-v4.1-flash-free", "owned_by": "opencode"},
     {"id": "opencode/hy4-flash-free", "owned_by": "opencode"},
     {"id": "ollama/llama3.2", "owned_by": "ollama"},
-    {"id": "stepcode/step-5", "owned_by": "stepcode"},
+    {"id": "stepfun/step-5", "owned_by": "stepfun"},
 ]
 
 
@@ -349,9 +348,13 @@ class OpenAIProxyHandler(BaseHTTPRequestHandler):
                 prompt = str(body.get("prompt") or "").strip()
                 if not prompt:
                     raise ValueError("'prompt' must be a non-empty string.")
+                upstream_guard.assert_privacy_clean(prompt)
                 res = srv.image_fn(prompt=prompt, size=str(body.get("size") or "1024x1024"), n=int(body.get("n") or 1), caller="proxy", tag=tag, state_dir=srv.state_dir)
                 items = [{"local_path": p, "b64_json": base64.b64encode(Path(p).read_bytes()).decode("ascii")} for p in (res.get("files") or []) if Path(p).is_file()]
                 self._send_json(HTTPStatus.OK, {"created": int(time.time()), "data": items})
+            except upstream_guard.PrivacyPreflightError:
+                self._send_error_json(HTTPStatus.BAD_REQUEST, "Privacy preflight blocked request.")
+                return
             except ValueError as exc:
                 self._send_error_json(HTTPStatus.BAD_REQUEST, str(exc))
             except Exception as exc:
@@ -366,11 +369,15 @@ class OpenAIProxyHandler(BaseHTTPRequestHandler):
             body = self._read_json_body()
             messages = body.get("messages")
             prompt = flatten_openai_messages(messages)
+            upstream_guard.assert_privacy_clean(prompt)
             images = extract_openai_images(messages)
             if images:
                 multimodal.validate_image_inputs(images)
             requested_model = str(body.get("model") or "tier/free")
             kind, target, model_arg = resolve_proxy_model(requested_model)
+        except upstream_guard.PrivacyPreflightError:
+            self._send_error_json(HTTPStatus.BAD_REQUEST, "Privacy preflight blocked request.")
+            return
         except ValueError as exc:
             self._send_error_json(HTTPStatus.BAD_REQUEST, str(exc))
             return

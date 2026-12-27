@@ -9,7 +9,7 @@ Zero-dependency Python 3.12 router and orchestrator across:
 - DeepSeek (`deepseek`)
 - OpenRouter (`openrouter`)
 - Local Ollama (`ollama`)
-- StepFun / StepCode (`stepcode`)
+- StepFun (`stepfun`)
 - OpenCode Headless CLI (`opencode`)
 - Custom OpenAI-compatible endpoints (`custom`)
 """
@@ -23,14 +23,11 @@ import json
 import os
 from pathlib import Path
 import re
-import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(BASE_DIR)
-if BASE_DIR not in sys.path:
-    sys.path.insert(0, BASE_DIR)
 
 ROLE_PRESETS: Dict[str, str] = {
     "reviewer": (
@@ -77,7 +74,7 @@ MODEL_MATRIX: Dict[str, List[Dict[str, Any]]] = {
         {"platform": "xai", "model": "grok-3-mini", "cost_note": "xAI fast reasoning & coding"},
         {"platform": "openai", "model": "gpt-4.1-mini", "cost_note": "OpenAI balanced coding & multimodal"},
         {"platform": "deepseek", "model": "deepseek-chat", "cost_note": "DeepSeek general coding & synthesis"},
-        {"platform": "stepcode", "model": "step-5", "cost_note": "StepFun Step-5 (1M ctx)"},
+        {"platform": "stepfun", "model": "step-5", "cost_note": "StepFun Step-5 (1M ctx)"},
         {"platform": "openrouter", "model": "openrouter/auto", "cost_note": "OpenRouter unified aggregator"},
     ],
     "flagship": [
@@ -209,7 +206,7 @@ def build_worker_prompt(
             parts.append(f"OUTPUT FORMAT:\n{output_format.strip()}")
     packed_chars = 0
     if context_files:
-        packed = pack_context_files(context_files, base_dir=base_dir, max_total_chars=max_total_chars)
+        packed = pack_context_files(context_files, base_dir=base_dir, max_total_chars=max_context_chars)
         if packed:
             parts.append(f"CONTEXT FILES:\n{packed}")
             packed_chars = len(packed)
@@ -237,7 +234,10 @@ def extract_json_block(text: str) -> Optional[Any]:
 
 
 def active_crew_specs(specs: Sequence[str], *, now: Any = None) -> List[str]:
-    import router
+    if __package__:
+        from . import router
+    else:
+        import router
 
     kept: List[str] = []
     for raw in specs:
@@ -265,13 +265,13 @@ class AgentHub:
             "ollama": lambda **kw: self._dispatch_compat("ollama", **kw),
             "custom": lambda **kw: self._dispatch_compat("custom", **kw),
             "opencode": self._dispatch_opencode,
-            "stepcode": self._dispatch_stepcode,
+            "stepfun": lambda **kw: self._dispatch_compat("stepfun", **kw),
         }
 
     @staticmethod
     def _normalize_platform(platform: str) -> str:
         raw = str(platform or "xai").strip().lower().replace("-", "_")
-        aliases = {"grok": "xai", "x.ai": "xai", "local": "ollama", "step": "stepcode"}
+        aliases = {"grok": "xai", "x.ai": "xai", "local": "ollama", "step": "stepfun"}
         return aliases.get(raw, raw)
 
     @staticmethod
@@ -283,12 +283,15 @@ class AgentHub:
             "openrouter": "openrouter/auto",
             "ollama": "llama3.2",
             "opencode": "opencode/deepseek-v4.1-flash-free",
-            "stepcode": "step-5",
+            "stepfun": "step-5",
             "custom": "default",
         }.get(AgentHub._normalize_platform(platform))
 
     def _dispatch_compat(self, provider: str, prompt: str, model: Optional[str] = None, **kwargs: Any) -> Any:
-        import openai_compat_bridge
+        if __package__:
+            from . import openai_compat_bridge
+        else:
+            import openai_compat_bridge
 
         return openai_compat_bridge.query(
             prompt=prompt,
@@ -299,7 +302,10 @@ class AgentHub:
         )
 
     def _dispatch_opencode(self, prompt: str, model: Optional[str] = None, **kwargs: Any) -> Any:
-        import opencode_bridge
+        if __package__:
+            from . import opencode_bridge
+        else:
+            import opencode_bridge
 
         res = opencode_bridge.query(
             prompt=prompt,
@@ -323,17 +329,6 @@ class AgentHub:
                 "tok_estimated": res.get("tok_estimated", False),
             }
         return res.get("response", "")
-
-    def _dispatch_stepcode(self, prompt: str, model: Optional[str] = None, **kwargs: Any) -> Any:
-        import stepcode_bridge
-
-        return stepcode_bridge.query(
-            prompt=prompt,
-            model=model or stepcode_bridge.DEFAULT_MODEL,
-            timeout=kwargs.get("timeout", 120),
-            reasoning_effort=kwargs.get("reasoning_effort") or kwargs.get("reasoning_level"),
-            return_usage=bool(kwargs.get("return_usage", False) or kwargs.get("as_dict", False)),
-        )
 
     def dispatch(
         self,
@@ -380,25 +375,16 @@ class AgentHub:
     ) -> List[Dict[str, Any]]:
         norm = self._normalize_platform(platform)
         resolved = model or self._recommended_model(norm)
-        if norm in ("xai", "openai", "deepseek", "openrouter", "ollama", "custom"):
-            import openai_compat_bridge
+        if norm in ("xai", "openai", "deepseek", "openrouter", "stepfun", "ollama", "custom"):
+            if __package__:
+                from . import openai_compat_bridge
+            else:
+                import openai_compat_bridge
 
             return openai_compat_bridge.batch_query(
                 prompts=prompts,
                 provider=norm,
                 model=resolved,
-                max_concurrency=max_concurrency,
-                timeout=timeout,
-                models=models,
-                fail_fast=fail_fast,
-            )
-        if norm == "stepcode":
-            import stepcode_bridge
-
-            return stepcode_bridge.batch_query(
-                prompts=prompts,
-                model=resolved or stepcode_bridge.DEFAULT_MODEL,
-                reasoning_effort=reasoning_level,
                 max_concurrency=max_concurrency,
                 timeout=timeout,
                 models=models,
@@ -468,7 +454,10 @@ class AgentHub:
                     return_usage=True,
                 )
                 lat_s = round(time.time() - t0, 3)
-                import ledger as _ledger
+                if __package__:
+                    from . import ledger as _ledger
+                else:
+                    import ledger as _ledger
 
                 text = str(out.get("result") or out.get("response") or "") if isinstance(out, dict) else str(out)
                 usage = (out.get("usage") or {}) if isinstance(out, dict) else {}
@@ -608,15 +597,16 @@ class AgentHub:
         }
 
     def status(self, offline: bool = True) -> Dict[str, Any]:
-        import openai_compat_bridge
-        import opencode_bridge
-        import stepcode_bridge
+        if __package__:
+            from . import openai_compat_bridge, opencode_bridge
+        else:
+            import openai_compat_bridge
+            import opencode_bridge
 
         res: Dict[str, Any] = {}
-        for prov in ("xai", "openai", "deepseek", "openrouter", "ollama", "custom"):
+        for prov in ("xai", "openai", "deepseek", "openrouter", "stepfun", "ollama", "custom"):
             res[prov] = openai_compat_bridge.check_status(prov, offline=offline)
         res["opencode"] = opencode_bridge.check_status(offline=offline)
-        res["stepcode"] = stepcode_bridge.check_status(offline=offline)
         res["_model_matrix"] = MODEL_MATRIX
         return res
 
@@ -626,7 +616,7 @@ def main() -> int:
     parser.add_argument("--status", action="store_true", help="Show provider readiness and model matrix")
     parser.add_argument("--offline", action="store_true", help="Check status offline without live API requests")
     parser.add_argument("--tier", choices=["free", "flash", "pro", "flagship", "0x", "fast", "main", "hard"], default=None)
-    parser.add_argument("--platform", default=None, help="Explicit provider ID (xai, openai, deepseek, opencode, ollama, stepcode, openrouter, custom)")
+    parser.add_argument("--platform", default=None, help="Explicit provider ID (xai, openai, deepseek, opencode, ollama, stepfun, openrouter, custom)")
     parser.add_argument("--model", default=None, help="Explicit model ID")
     parser.add_argument("--role", default=None, help="Worker role preset")
     parser.add_argument("--prompt", default=None, help="Prompt text")
@@ -642,9 +632,12 @@ def main() -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
-    import ledger
-    import router
-    import squad
+    if __package__:
+        from . import ledger, router, squad
+    else:
+        import ledger
+        import router
+        import squad
 
     if args.reset_health:
         print(json.dumps(ledger.reset_health(), ensure_ascii=False, indent=2))

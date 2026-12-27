@@ -5,6 +5,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 > 简体中文：`AIHub-OSS` 公开开源版更新记录（按版本倒序，零密钥、零隐私）。
 
+## [2.4.0] - 2026-12-27
+
+### Added
+- `scripts/__init__.py` and explicit `[tool.setuptools.packages.find]` (`include = ["scripts"]`, `namespaces = false`) packaging configuration for clean wheel/editable installs.
+- CI offline install and `aihub --status --offline` smoke verification across all five CLI entry points (`aihub`, `aihub-serve`, `aihub-mcp`, `aihub-bench`, `aihub-sync`).
+- Offline test suites `tests/test_guard_integration.py` (upstream guard integration across router, proxy, and squad) and `tests/test_packaging_and_cleanup.py` (packaging layout, entry points, and retired bridge cleanup).
+
+### Changed
+- Routed StepFun traffic through the shared OpenAI-compatible adapter (`scripts/openai_compat_bridge.py`).
+- Bumped package version in `pyproject.toml` from `2.3.0` to `2.4.0` and updated changelog summary link in `README.md`.
+
+### Fixed
+- Integrated `scripts/upstream_guard.py` privacy preflight and per-channel routing limits into `scripts/router.py`, `scripts/openai_proxy.py` (sanitized HTTP 400 responses), and `scripts/squad.py` to block sensitive inputs before dispatch.
+- Fixed standalone Bearer token redaction in `scripts/upstream_guard.py` and prompt/file slicing behavior in `scripts/agent_hub.py`.
+- Removed leftover private benchmark naming references from `benchmarks/golden_v1.json`.
+
+### Removed
+- Deleted the retired standalone `scripts/stepcode_bridge.py` and remaining references to it.
+
 ## [2.3.0] - 2026-12-26
 
 ### Added

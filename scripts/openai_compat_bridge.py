@@ -22,7 +22,10 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 import urllib.error
 import urllib.request
 
-import ledger
+if __package__:
+    from . import ledger
+else:
+    import ledger
 
 
 DEFAULT_CONCURRENCY = 4
@@ -80,6 +83,19 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
         "requires_key": True,
         "models": [
             {"id": "openrouter/auto", "name": "OpenRouter Auto", "tier": "pro", "vision": False},
+        ],
+    },
+    "stepfun": {
+        "label": "StepFun",
+        "env_key": "STEP_API_KEY",
+        "env_base": "STEP_BASE_URL",
+        "default_base_url": "https://api.stepfun.com/v1",
+        "env_model": "STEP_DEFAULT_MODEL",
+        "default_model": "step-5",
+        "requires_key": True,
+        "models": [
+            {"id": "step-3.7-flash", "name": "Step 3.7 Flash", "tier": "flash", "vision": False},
+            {"id": "step-5", "name": "Step 5", "tier": "pro", "vision": False},
         ],
     },
     "ollama": {
@@ -550,7 +566,7 @@ def batch_query(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="OpenAI-compatible / xAI Grok REST & SSE provider bridge")
-    parser.add_argument("--provider", default="xai", help="Provider ID (xai, openai, deepseek, openrouter, ollama, custom)")
+    parser.add_argument("--provider", default="xai", help="Provider ID (xai, openai, deepseek, openrouter, stepfun, ollama, custom)")
     parser.add_argument("--status", action="store_true", help="Inspect provider readiness")
     parser.add_argument("--offline", action="store_true", help="Check environment readiness offline")
     parser.add_argument("--list-models", action="store_true", help="List built-in or live models")

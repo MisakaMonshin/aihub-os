@@ -131,7 +131,7 @@ _PRIVACY_PREFLIGHT_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("private_key_pem", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
     ("jwt_token", re.compile(r"eyJ[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{4,}")),
     ("api_key_sk", re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{12,}", re.IGNORECASE)),
-    ("bearer_header", re.compile(r"Authorization\s*:\s*Bearer\s+[A-Za-z0-9._~+/=-]{6,}", re.IGNORECASE)),
+    ("bearer_header", re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{6,}", re.IGNORECASE)),
     (
         "credential_assignment",
         re.compile(

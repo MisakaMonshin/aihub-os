@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import math
+import re
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-import ledger
+if __package__:
+    from . import agent_hub, ledger, upstream_guard
+else:
+    import agent_hub
+    import ledger
+    import upstream_guard
 
 
 CST = timezone(timedelta(hours=8))
@@ -36,26 +42,26 @@ TIER_CHAINS: Dict[str, List[Tuple[str, str, Dict[str, Any]]]] = {
         ("opencode", "opencode/deepseek-v4.1-flash-free", {}),
         ("xai", "grok-3-mini", {}),
         ("openai", "gpt-4.1-nano", {}),
-        ("stepcode", "step-3.7-flash", {}),
+        ("stepfun", "step-3.7-flash", {}),
         ("ollama", "llama3.2", {}),
     ],
     "pro": [
         ("xai", "grok-3-mini", {}),
         ("deepseek", "deepseek-chat", {}),
         ("openai", "gpt-4.1-mini", {}),
-        ("stepcode", "step-5", {}),
+        ("stepfun", "step-5", {}),
         ("openrouter", "openrouter/auto", {}),
     ],
     "flagship": [
         ("xai", "grok-3", {}),
         ("openai", "gpt-4.1", {}),
         ("deepseek", "deepseek-reasoner", {}),
-        ("stepcode", "step-5", {}),
+        ("stepfun", "step-5", {}),
         ("openrouter", "openrouter/auto", {}),
     ],
 }
 
-_USAGE_PLATFORMS = ("opencode", "stepcode", "xai", "openai", "deepseek", "openrouter", "ollama", "custom")
+_USAGE_PLATFORMS = ("opencode", "stepfun", "xai", "openai", "deepseek", "openrouter", "ollama", "custom")
 
 
 def _parse_now(now: Optional[Union[datetime, float, int]]) -> datetime:
@@ -250,6 +256,53 @@ def _cooldown_seconds_for_error(exc: Exception) -> int:
     return 300
 
 
+_GUARDS = {
+    key: upstream_guard.UpstreamRiskGuard(policy)
+    for key, policy in upstream_guard.CHANNEL_RISK_POLICIES.items()
+}
+_TERMINAL_ERRORS = (upstream_guard.PrivacyPreflightError, upstream_guard.SyntheticProbeBlockedError)
+
+
+def _prepare_prompt(prompt, role, context_files, output_format, inline_only):
+    upstream_guard.assert_privacy_clean(prompt)
+    if context_files:
+        # Freeze the selected slices so fallback attempts never reopen unchecked files.
+        prompt = agent_hub.build_worker_prompt(
+            task=prompt, role=role, context_files=context_files,
+            output_format=output_format, inline_only=inline_only,
+        )
+        upstream_guard.assert_privacy_clean(prompt)
+        return dict(prompt=prompt, role=None, context_files=None, output_format=None, inline_only=False)
+    for text in (role, output_format):
+        if text:
+            upstream_guard.assert_privacy_clean(text)
+    return dict(prompt=prompt, role=role, context_files=context_files,
+                output_format=output_format, inline_only=inline_only)
+
+
+def _guarded_dispatch(hub: Any, *, platform: str, is_probe: bool, **kwargs: Any) -> Any:
+    guard = _GUARDS.get(platform, _GUARDS["custom"])
+    with guard.slot(is_probe=is_probe) as lease:
+        lease.assert_still_valid()
+        try:
+            result = hub.dispatch(platform=platform, **kwargs)
+        except Exception as exc:
+            status = (getattr(exc, "status_code", None) or getattr(exc, "code", None)
+                      or getattr(exc.__cause__, "code", None))
+            if not isinstance(status, int):
+                match = re.search(r"\b(401|403|429)\b", str(status or exc))
+                status = int(match[1]) if match else 500
+            if status in (401, 403):
+                lease.observe_auth_failure(status)
+            elif status == 429:
+                lease.observe_rate_limit()
+            else:
+                lease.observe_error(status)
+            raise
+        lease.observe_success()
+        return result
+
+
 def route_query(
     prompt: str,
     tier: str = "free",
@@ -262,18 +315,18 @@ def route_query(
     caller: str = "cli",
     tag: Optional[str] = None,
     hub: Any = None,
+    is_probe: bool = False,
     now: Optional[Union[datetime, float, int]] = None,
     state_dir: Optional[Union[str, Path]] = None,
 ) -> Dict[str, Any]:
     """Dispatch `prompt` along `tier` fallback chain with health circuit breaking and ledger."""
+    prepared = _prepare_prompt(prompt, role, context_files, output_format, inline_only)
     canonical = normalize_tier(tier)
     candidates = resolve_candidates(canonical, now=now, state_dir=state_dir)
     if not candidates:
         raise RuntimeError(f"No non-expired candidate routes available for tier '{canonical}'.")
 
     if hub is None:
-        import agent_hub
-
         hub = agent_hub.AgentHub()
 
     fallback_from: List[str] = []
@@ -292,15 +345,11 @@ def route_query(
         cand_timeout = min(int(timeout or 120), max(1, int(math.ceil(remaining))))
         try:
             use_usage = platform in _USAGE_PLATFORMS
-            out = hub.dispatch(
+            out = _guarded_dispatch(
+                hub, is_probe=is_probe, **prepared,
                 platform=platform,
-                prompt=prompt,
                 model=model,
                 allow_paid=True,
-                role=role,
-                context_files=context_files,
-                inline_only=inline_only,
-                output_format=output_format,
                 timeout=cand_timeout,
                 return_usage=use_usage,
                 disable_tools=inline_only,
@@ -366,6 +415,8 @@ def route_query(
                 "fallback_from": fallback_from,
                 "attempts": attempts,
             }
+        except _TERMINAL_ERRORS:
+            raise
         except Exception as exc:
             latency_s = round(time.time() - t0, 3)
             fallback_from.append(f"{platform}:{model}")
@@ -378,6 +429,8 @@ def route_query(
                     "error": str(exc)[:300],
                 }
             )
+            if isinstance(exc, upstream_guard.GuardBlockedError):
+                continue
             try:
                 ledger.record_failure(
                     platform,
@@ -425,13 +478,13 @@ def direct_query(
     caller: str = "cli",
     tag: Optional[str] = None,
     hub: Any = None,
+    is_probe: bool = False,
     now: Optional[Union[datetime, float, int]] = None,
     state_dir: Optional[Union[str, Path]] = None,
 ) -> Dict[str, Any]:
     """Dispatch to a single explicitly chosen `(platform, model)` with ledger/health tracking."""
+    prepared = _prepare_prompt(prompt, role, context_files, output_format, inline_only)
     if hub is None:
-        import agent_hub
-
         hub = agent_hub.AgentHub()
 
     norm_plat = hub._normalize_platform(platform)
@@ -443,15 +496,11 @@ def direct_query(
     t0 = time.time()
     try:
         use_usage = norm_plat in _USAGE_PLATFORMS
-        out = hub.dispatch(
+        out = _guarded_dispatch(
+            hub, is_probe=is_probe, **prepared,
             platform=norm_plat,
-            prompt=prompt,
             model=eff_model,
             allow_paid=True,
-            role=role,
-            context_files=context_files,
-            inline_only=inline_only,
-            output_format=output_format,
             timeout=timeout,
             return_usage=use_usage,
             disable_tools=inline_only,
@@ -514,6 +563,8 @@ def direct_query(
                 }
             ],
         }
+    except (*_TERMINAL_ERRORS, upstream_guard.GuardBlockedError):
+        raise
     except Exception as exc:
         latency_s = round(time.time() - t0, 3)
         try:

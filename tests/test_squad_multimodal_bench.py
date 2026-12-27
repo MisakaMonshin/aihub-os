@@ -1,4 +1,4 @@
-"""Offline tests for squad/goldfish orchestration, agent_hub concurrency, multimodal SSRF guards, stepcode/opencode, and eval_bench."""
+"""Offline tests for squad/goldfish orchestration, agent_hub concurrency, multimodal SSRF guards, opencode, and eval_bench."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ import eval_bench
 import multimodal
 import opencode_bridge
 import squad
-import stepcode_bridge
 
 
 class SquadAndHubTests(unittest.TestCase):
@@ -122,14 +121,7 @@ class MultimodalSecurityAndBridgesTests(unittest.TestCase):
             self.assertEqual(safe.parent, Path(tmp).resolve())
             self.assertEqual(safe.name, "ok_out.png")
 
-    def test_stepcode_and_opencode_offline_contracts(self) -> None:
-        self.assertEqual(stepcode_bridge.normalize_model("step5"), "step-5")
-        self.assertEqual(stepcode_bridge._clamp_reasoning_effort("step-3.7-flash", "xhigh"), "high")
-        with mock.patch.dict(os.environ, {"STEP_API_KEY": "k", "STEP_BASE_URL": "https://proxy.example/custom"}):
-            cfg = stepcode_bridge.load_config()
-            self.assertTrue(cfg["ready"])
-            self.assertEqual(cfg["api_base_url"], "https://proxy.example/custom/v1")
-
+    def test_opencode_offline_contracts(self) -> None:
         ndjson = "\n".join([
             json.dumps({"type": "text", "part": {"text": "Hello "}}),
             json.dumps({"type": "text", "part": {"text": "OpenCode"}}),

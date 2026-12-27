@@ -143,7 +143,7 @@
       "id": "json_04",
       "category": "json_schema_extraction",
       "difficulty": "medium",
-      "prompt": "Extract distinct basenames in order of appearance and total count from:\n\"Modified D:\\AIHub\\scripts\\agent_hub.py, then D:/AIHub/scripts/router.py, and finally scripts/ledger.py (plus second check on router.py).\"\nOutput ONLY JSON: {\"count\": int, \"files\": [str, ...]}.",
+      "prompt": "Extract distinct basenames in order of appearance and total count from:\n\"Modified aihub_oss\\scripts\\agent_hub.py, then aihub_oss/scripts/router.py, and finally scripts/ledger.py (plus second check on router.py).\"\nOutput ONLY JSON: {\"count\": int, \"files\": [str, ...]}.",
       "checks": {
         "json_valid": true,
         "required_keys": ["count", "files"],
@@ -406,10 +406,10 @@
       "id": "cn_03",
       "category": "chinese_structured_synthesis",
       "difficulty": "medium",
-      "prompt": "现有星炬学院 3 项任务：`[\"检查 aes_gcm_decrypt 句柄泄漏\", \"推导 HOS 极值边界公式\", \"审计 CLIP 视觉编码器梯度稳定性\"]`。\n请把它们一一分配给最匹配的三位研究员 `chisa`（代码与内存安全审计）、`dania`（统计与指标校准）、`lynae`（多模态视觉与特征工程）。仅输出合法 JSON 数组：[{\"fellow\": ..., \"task\": ...}, ...]。",
+      "prompt": "现有开源项目 3 项任务：`[\"检查 aes_gcm_decrypt 句柄泄漏\", \"推导 HOS 极值边界公式\", \"审计 CLIP 视觉编码器梯度稳定性\"]`。\n请把它们一一分配给最匹配的三个角色 `auditor`（代码与内存安全审计）、`evaluator`（统计与指标校准）、`prototyper`（多模态视觉与特征工程）。仅输出合法 JSON 数组：[{\"fellow\": ..., \"task\": ...}, ...]。",
       "checks": {
         "json_valid": true,
-        "regex_all": ["chisa", "dania", "lynae", "aes_gcm_decrypt", "HOS", "CLIP"]
+        "regex_all": ["auditor", "evaluator", "prototyper", "aes_gcm_decrypt", "HOS", "CLIP"]
       }
     },
     {

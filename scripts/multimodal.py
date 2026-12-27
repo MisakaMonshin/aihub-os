@@ -17,9 +17,12 @@ import urllib.error
 import urllib.request
 import uuid
 
-import ledger
-import openai_compat_bridge
-import router
+if __package__:
+    from . import ledger, openai_compat_bridge, router
+else:
+    import ledger
+    import openai_compat_bridge
+    import router
 
 
 CST = timezone(timedelta(hours=8))

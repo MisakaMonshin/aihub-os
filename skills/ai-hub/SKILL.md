@@ -20,6 +20,6 @@ description: >-
 - `deepseek` (`DEEPSEEK_API_KEY`, `deepseek-chat` / `deepseek-reasoner`)
 - `openrouter` (`OPENROUTER_API_KEY`, `openrouter/auto`)
 - `ollama` (`OLLAMA_BASE_URL`, `llama3.2` local zero-key)
-- `stepcode` (`STEP_API_KEY`, `step-5` / `step-3.7-flash`)
+- `stepfun` (`STEP_API_KEY`, `step-5` / `step-3.7-flash`)
 - `opencode` (headless `opencode-cli`)
 - `custom` (`AIHUB_CUSTOM_BASE_URL` + `AIHUB_CUSTOM_API_KEY`)

@@ -535,7 +535,10 @@ def query(
             f"{details[:400] or 'empty response'}"
         )
 
-    import ledger as _ledger
+    if __package__:
+        from . import ledger as _ledger
+    else:
+        import ledger as _ledger
 
     tokens = dict(parsed["tokens"] or {})
     out_tok = int(tokens.get("output") or 0) + int(tokens.get("reasoning") or 0)

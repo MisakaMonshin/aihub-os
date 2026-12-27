@@ -12,9 +12,13 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-import agent_hub
-import ledger
-import router
+if __package__:
+    from . import agent_hub, ledger, router, upstream_guard
+else:
+    import agent_hub
+    import ledger
+    import router
+    import upstream_guard
 
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -70,11 +74,11 @@ PLATFORM_SQUAD_DEFAULTS: Dict[str, Dict[str, Any]] = {
         "default_concurrency": 3,
         "max_concurrency": 5,
     },
-    "stepcode": {
+    "stepfun": {
         "worker_model": "step-3.7-flash",
-        "lead_platform": "stepcode",
+        "lead_platform": "stepfun",
         "lead_model": "step-5",
-        "lead_fallbacks": [("stepcode", "step-3.7-flash")],
+        "lead_fallbacks": [("stepfun", "step-3.7-flash")],
         "default_concurrency": 4,
         "max_concurrency": 5,
     },
@@ -300,6 +304,7 @@ def run_squad(
     hub: Any = None,
     state_dir: Optional[Union[str, Path]] = None,
 ) -> Dict[str, Any]:
+    upstream_guard.assert_privacy_clean(prompt)
     norm_plat = agent_hub.AgentHub._normalize_platform(platform)
     if norm_plat not in PLATFORM_SQUAD_DEFAULTS:
         raise ValueError(f"Unsupported squad platform '{platform}'. Choose from {sorted(PLATFORM_SQUAD_DEFAULTS)}")
@@ -317,6 +322,19 @@ def run_squad(
         jobs=jobs,
         context_files=context_files,
     )
+    # Validate the entire batch before submitting even the first worker.
+    for spec in specs:
+        upstream_guard.assert_privacy_clean(spec["name"])
+        built = agent_hub.build_worker_prompt(
+            task=spec["task"],
+            role=spec["role"],
+            context_files=spec.get("context_files"),
+            context_text=spec.get("context_text"),
+            inline_only=True,
+            output_format=spec.get("output_format"),
+        )
+        upstream_guard.assert_privacy_clean(built)
+        spec["built"] = built
     if hub is None:
         hub = agent_hub.AgentHub()
 
@@ -327,17 +345,9 @@ def run_squad(
         idx = spec["index"]
         t0 = time.time()
         try:
-            built = agent_hub.build_worker_prompt(
-                task=spec["task"],
-                role=spec["role"],
-                context_files=spec.get("context_files"),
-                context_text=spec.get("context_text"),
-                inline_only=True,
-                output_format=spec.get("output_format"),
-            )
             out = hub.dispatch(
                 platform=norm_plat,
-                prompt=built,
+                prompt=spec["built"],
                 model=spec["model"],
                 inline_only=False,
                 timeout=timeout,
@@ -381,6 +391,8 @@ def run_squad(
                 "e2e_tok_s": parsed["e2e_tok_s"],
                 "error": None,
             }
+        except upstream_guard.PrivacyPreflightError:
+            raise
         except Exception as exc:
             return idx, {
                 "index": idx,
@@ -405,6 +417,8 @@ def run_squad(
             sp = futs[fut]
             try:
                 idx, item = fut.result()
+            except upstream_guard.PrivacyPreflightError:
+                raise
             except Exception as exc:
                 idx = sp["index"]
                 item = {
@@ -440,6 +454,7 @@ def run_squad(
     else:
         packed_reports = _pack_worker_reports_for_lead(workers_out, max_chars=max_lead_input_chars)
         lead_prompt = _build_lead_prompt(platform=norm_plat, preset=preset_used, task_prompt=prompt or "Review tasks", packed_reports=packed_reports)
+        upstream_guard.assert_privacy_clean(lead_prompt)
         candidates = [(eff_lead_plat, eff_lead_model)] + (list(cfg.get("lead_fallbacks") or []) if lead_platform is None and lead_model is None else [])
         lead_fallback_from: List[str] = []
         lead_parsed: Optional[Dict[str, Any]] = None
@@ -452,6 +467,8 @@ def run_squad(
                 lead_parsed = router._extract_dispatch_payload(raw_lead, lp, lm, latency_s=lead_lat)
                 used_plat, used_model = lp, lead_parsed["actual_model"]
                 break
+            except upstream_guard.PrivacyPreflightError:
+                raise
             except Exception as exc:
                 lead_lat = round(time.time() - t_lead, 3)
                 lead_fallback_from.append(f"{lp}:{lm}")

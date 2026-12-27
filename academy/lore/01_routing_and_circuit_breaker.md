@@ -2,8 +2,8 @@
 
 ## Semantic Tier Architecture
 - `free` / `0x`: Local runtimes (`ollama:llama3.2`) and free headless CLIs (`opencode`).
-- `flash` / `fast`: Low-latency reasoning models (`xai:grok-3-mini`, `openai:gpt-4.1-nano`, `stepcode:step-3.7-flash`).
-- `pro` / `main`: Balanced coding and analytical engines (`xai:grok-3-mini`, `deepseek:deepseek-chat`, `openai:gpt-4.1-mini`, `stepcode:step-5`).
+- `flash` / `fast`: Low-latency reasoning models (`xai:grok-3-mini`, `openai:gpt-4.1-nano`, `stepfun:step-3.7-flash`).
+- `pro` / `main`: Balanced coding and analytical engines (`xai:grok-3-mini`, `deepseek:deepseek-chat`, `openai:gpt-4.1-mini`, `stepfun:step-5`).
 - `flagship` / `hard`: Deep reasoning and complex engineering (`xai:grok-3`, `openai:gpt-4.1`, `deepseek:deepseek-reasoner`).
 
 ## Fault Tolerance & Atomic Persistence

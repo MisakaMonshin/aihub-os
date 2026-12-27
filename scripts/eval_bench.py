@@ -251,17 +251,17 @@ def _live_execute_target(
     max_concurrency: int,
     timeout: int,
 ) -> List[Dict[str, Any]]:
-    if str(SCRIPTS_DIR) not in sys.path:
-        sys.path.insert(0, str(SCRIPTS_DIR))
-
     platform = target["platform"]
     model = target["model"]
     reasoning = target["reasoning_level"]
     prompts = [f"{STRICT_INLINE_HEADER}\n\n{item['prompt']}" for item in items]
 
-    if platform in ("xai", "openai", "deepseek", "openrouter", "ollama", "custom"):
-        import ledger
-        import openai_compat_bridge
+    if platform in ("xai", "openai", "deepseek", "openrouter", "stepfun", "ollama", "custom"):
+        if __package__:
+            from . import ledger, openai_compat_bridge
+        else:
+            import ledger
+            import openai_compat_bridge
 
         workers = max(1, min(4, int(max_concurrency or 4)))
         raw_results = openai_compat_bridge.batch_query(
@@ -302,8 +302,11 @@ def _live_execute_target(
         return out
 
     if platform == "opencode":
-        import ledger
-        import opencode_bridge
+        if __package__:
+            from . import ledger, opencode_bridge
+        else:
+            import ledger
+            import opencode_bridge
 
         workers = max(1, min(3, int(max_concurrency or 2)))
         slots: List[Optional[Dict[str, Any]]] = [None] * len(items)
@@ -363,7 +366,10 @@ def _live_execute_target(
                 slots[idx] = item_res
         return [s for s in slots if s is not None]
 
-    import agent_hub
+    if __package__:
+        from . import agent_hub
+    else:
+        import agent_hub
 
     hub = agent_hub.AgentHub()
     out = []

@@ -31,12 +31,14 @@ class ProxyAndMCPTests(unittest.TestCase):
             return {"ok": True, "platform": platform, "model": model or "default", "response": f"direct:{prompt}", "usage": {}, "latency_s": 0.02}
 
         with tempfile.TemporaryDirectory() as tmp:
+          with mock.patch.dict(os.environ, {"AIHUB_PROXY_API_KEY": "synthetic-proxy-token", "AIHUB_PROXY_ALLOWED_ORIGINS": ""}):
             srv = openai_proxy.create_server("127.0.0.1", 0, route_fn=_fake_route, direct_fn=_fake_direct, state_dir=Path(tmp))
             t = threading.Thread(target=srv.serve_forever, daemon=True)
             t.start()
             base = f"http://127.0.0.1:{srv.server_address[1]}"
+            auth_h = {"Authorization": "Bearer synthetic-proxy-token"}
             try:
-                with urllib.request.urlopen(f"{base}/v1/models", timeout=5) as r:
+                with urllib.request.urlopen(urllib.request.Request(f"{base}/v1/models", headers=auth_h), timeout=5) as r:
                     models = [m["id"] for m in json.loads(r.read())["data"]]
                 self.assertIn("xai/grok-3-mini", models)
                 self.assertIn("tier/pro", models)
@@ -44,7 +46,7 @@ class ProxyAndMCPTests(unittest.TestCase):
                 req = urllib.request.Request(
                     f"{base}/v1/chat/completions",
                     data=json.dumps({"model": "tier/pro", "messages": [{"role": "user", "content": "hi"}]}).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
+                    headers={"Content-Type": "application/json", **auth_h},
                     method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=5) as r:
@@ -54,7 +56,7 @@ class ProxyAndMCPTests(unittest.TestCase):
                 req_sse = urllib.request.Request(
                     f"{base}/v1/chat/completions",
                     data=json.dumps({"model": "xai/grok-3-mini", "stream": True, "messages": [{"role": "user", "content": "stream"}]}).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
+                    headers={"Content-Type": "application/json", **auth_h},
                     method="POST",
                 )
                 with urllib.request.urlopen(req_sse, timeout=5) as r:

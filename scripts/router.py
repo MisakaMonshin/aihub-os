@@ -11,9 +11,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 if __package__:
-    from . import agent_hub, ledger, upstream_guard
+    from . import agent_hub, ledger, upstream_guard, openai_compat_bridge, opencode_bridge
 else:
     import agent_hub
+    import openai_compat_bridge
+    import opencode_bridge
     import ledger
     import upstream_guard
 
@@ -157,8 +159,9 @@ def resolve_candidates(
     tier: str,
     now: Optional[Union[datetime, float, int]] = None,
     state_dir: Optional[Union[str, Path]] = None,
+    allow_paid: bool = True,
 ) -> List[Dict[str, Any]]:
-    """Return active non-expired tier candidates with cooled routes demoted to the tail."""
+    """Return ready healthy routes, or one earliest-expiring cooldown probe."""
     canonical = normalize_tier(tier)
     dt_now = _parse_now(now)
     health_snapshot = ledger.get_health(now=dt_now, state_dir=state_dir)
@@ -167,6 +170,13 @@ def resolve_candidates(
     seen: set[Tuple[str, str]] = set()
 
     for platform, model, meta in TIER_CHAINS[canonical]:
+        cfg = None
+        if platform in openai_compat_bridge.PROVIDERS:
+            cfg = openai_compat_bridge.resolve_provider_config(platform)
+            if model == openai_compat_bridge.PROVIDERS[platform]["default_model"]:
+                model = cfg["default_model"]
+        if not allow_paid and agent_hub.is_paid_route(platform, model):
+            continue
         if _is_inactive(meta, dt_now):
             continue
         route_pair = (platform, model)
@@ -181,11 +191,46 @@ def resolve_candidates(
             "model": model,
             "meta": dict(meta),
             "cooled": in_cd,
+            "ready": cfg.get("ready", True) if cfg else (bool(opencode_bridge.check_status(offline=True).get("ready", True)) if platform == "opencode" else True),
             "cooldown_info": cd_info,
         }
         (cooled if in_cd else healthy).append(item)
 
-    return healthy + cooled
+    active = healthy + cooled
+    # Missing credentials alone must not erase the entire active chain.
+    active = [c for c in active if c["ready"]] or active
+    healthy = [c for c in active if not c["cooled"]]
+    if healthy:
+        return healthy
+    if not active:
+        return []
+    probe = min(active, key=lambda c: (c["cooldown_info"] or {}).get("cooldown_until_epoch", 0))
+    probe["probe_cooled"] = True
+    return [probe]
+
+
+def _reported_credit_amount(out: Dict[str, Any]) -> Optional[float]:
+    """Return a credit amount the dispatch payload actually reported.
+
+    A present numeric 0.0 is a reported zero. Missing, null, or non-numeric
+    values are unknown and must not be treated as a known zero.
+    """
+    for key in ("total_credits", "credit", "cost_credits", "cost"):
+        if key not in out or out[key] is None or isinstance(out[key], bool):
+            continue
+        value = out[key]
+        if isinstance(value, str):
+            value = value.strip().replace(",", "")
+            if not value:
+                continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(number):
+            continue
+        return number
+    return None
 
 
 def _extract_dispatch_payload(out: Any, platform: str, model: str, *, latency_s: float = 0.0) -> Dict[str, Any]:
@@ -197,8 +242,15 @@ def _extract_dispatch_payload(out: Any, platform: str, model: str, *, latency_s:
         in_tok = _safe_num(_first_present(usage, "input_tokens", "inputTokens", "input", "prompt_tokens"), int, 0)
         out_tok = _safe_num(_first_present(usage, "output_tokens", "outputTokens", "output", "completion_tokens"), int, 0)
         reason_tok = _safe_num(_first_present(usage, "reasoning_tokens", "reasoning"), int, 0)
-        cost_credits = _safe_num(_first_present(out, "total_credits", "credit"), float, 0.0)
-        credits_source = out.get("credits_source")
+        reported_credits = _reported_credit_amount(out)
+        cost_credits = 0.0 if reported_credits is None else reported_credits
+        explicit_source = str(out.get("credits_source") or "").strip() or None
+        if explicit_source:
+            credits_source = explicit_source
+        elif reported_credits is None:
+            credits_source = ledger.CREDITS_NOT_REPORTED
+        else:
+            credits_source = None
         ttft_ms = _first_present(out, "ttft_ms")
         gen_s = _first_present(out, "gen_s")
         raw_tok_s = _first_present(out, "tok_s")
@@ -212,6 +264,7 @@ def _extract_dispatch_payload(out: Any, platform: str, model: str, *, latency_s:
         in_tok = out_tok = reason_tok = 0
         cost_credits = 0.0
         credits_source = ttft_ms = gen_s = raw_tok_s = raw_e2e_tok_s = None
+        credits_source = ledger.CREDITS_NOT_REPORTED
         raw_est = False
         eff_lat = latency_s
 
@@ -261,6 +314,26 @@ _GUARDS = {
     for key, policy in upstream_guard.CHANNEL_RISK_POLICIES.items()
 }
 _TERMINAL_ERRORS = (upstream_guard.PrivacyPreflightError, upstream_guard.SyntheticProbeBlockedError)
+
+
+def _check_messages(messages):
+    """Validate optional role-structured chat messages and run privacy preflight on each."""
+    if messages is None:
+        return None
+    if not isinstance(messages, (list, tuple)) or not messages:
+        raise ValueError("'messages' must be a non-empty list.")
+    out = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            raise ValueError("Each item in 'messages' must be an object.")
+        role_name = str(msg.get("role") or "user").strip().lower() or "user"
+        content = msg.get("content")
+        if not isinstance(content, str):
+            raise ValueError("Each message 'content' must be a string.")
+        if content.strip():
+            upstream_guard.assert_privacy_clean(content)
+            out.append({"role": role_name, "content": content})
+    return out or None
 
 
 def _prepare_prompt(prompt, role, context_files, output_format, inline_only):
@@ -315,14 +388,19 @@ def route_query(
     caller: str = "cli",
     tag: Optional[str] = None,
     hub: Any = None,
+    allow_paid: bool = True,
     is_probe: bool = False,
     now: Optional[Union[datetime, float, int]] = None,
     state_dir: Optional[Union[str, Path]] = None,
+    messages: Optional[Sequence[Any]] = None,
 ) -> Dict[str, Any]:
     """Dispatch `prompt` along `tier` fallback chain with health circuit breaking and ledger."""
     prepared = _prepare_prompt(prompt, role, context_files, output_format, inline_only)
+    chat_messages = _check_messages(messages)
+    if chat_messages:
+        prepared["messages"] = chat_messages
     canonical = normalize_tier(tier)
-    candidates = resolve_candidates(canonical, now=now, state_dir=state_dir)
+    candidates = resolve_candidates(canonical, now=now, state_dir=state_dir, allow_paid=allow_paid)
     if not candidates:
         raise RuntimeError(f"No non-expired candidate routes available for tier '{canonical}'.")
 
@@ -349,7 +427,7 @@ def route_query(
                 hub, is_probe=is_probe, **prepared,
                 platform=platform,
                 model=model,
-                allow_paid=True,
+                allow_paid=allow_paid,
                 timeout=cand_timeout,
                 return_usage=use_usage,
                 disable_tools=inline_only,
@@ -387,6 +465,7 @@ def route_query(
 
             attempts.append(
                 {
+                    "probe_cooled": cand.get("probe_cooled", False),
                     "platform": platform,
                     "model": parsed["actual_model"],
                     "ok": True,
@@ -422,6 +501,7 @@ def route_query(
             fallback_from.append(f"{platform}:{model}")
             attempts.append(
                 {
+                    "probe_cooled": cand.get("probe_cooled", False),
                     "platform": platform,
                     "model": model,
                     "ok": False,
@@ -478,12 +558,17 @@ def direct_query(
     caller: str = "cli",
     tag: Optional[str] = None,
     hub: Any = None,
+    allow_paid: bool = True,
     is_probe: bool = False,
     now: Optional[Union[datetime, float, int]] = None,
     state_dir: Optional[Union[str, Path]] = None,
+    messages: Optional[Sequence[Any]] = None,
 ) -> Dict[str, Any]:
     """Dispatch to a single explicitly chosen `(platform, model)` with ledger/health tracking."""
     prepared = _prepare_prompt(prompt, role, context_files, output_format, inline_only)
+    chat_messages = _check_messages(messages)
+    if chat_messages:
+        prepared["messages"] = chat_messages
     if hub is None:
         hub = agent_hub.AgentHub()
 
@@ -500,7 +585,7 @@ def direct_query(
             hub, is_probe=is_probe, **prepared,
             platform=norm_plat,
             model=eff_model,
-            allow_paid=True,
+            allow_paid=allow_paid,
             timeout=timeout,
             return_usage=use_usage,
             disable_tools=inline_only,
@@ -622,3 +707,42 @@ def expiry_alerts(now: Optional[Union[datetime, float, int]] = None) -> List[Dic
                 }
             )
     return alerts
+
+
+def guarded_call(platform, model, prompt, operation, *, caller="cli", state_dir=None, record_success=True):
+    """Shared admission and accounting for non-router outbound operations."""
+    t0 = time.monotonic()
+    try:
+        upstream_guard.assert_privacy_clean(prompt)
+        class Adapter:
+            def dispatch(self, **kwargs):
+                return operation()
+        result = _guarded_dispatch(Adapter(), platform=platform, is_probe=False)
+    except Exception as exc:
+        ledger.record_call(caller=caller, tier="direct", platform=platform, model=model or "default", ok=False,
+                           latency_s=time.monotonic()-t0, error=upstream_guard.redact_sensitive(str(exc)), state_dir=state_dir)
+        raise
+    if record_success:
+        cost_credits = 0.0
+        credits_source = ledger.CREDITS_NOT_REPORTED
+        if isinstance(result, dict):
+            reported = _reported_credit_amount(result)
+            explicit = str(result.get("credits_source") or "").strip() or None
+            if explicit:
+                credits_source = explicit
+                cost_credits = 0.0 if reported is None else reported
+            elif reported is None:
+                credits_source = ledger.CREDITS_NOT_REPORTED
+            else:
+                cost_credits = reported
+                credits_source = None
+        ledger.record_call(caller=caller, tier="direct", platform=platform, model=model or "default", ok=True,
+                           latency_s=time.monotonic()-t0, cost_credits=cost_credits, credits_source=credits_source,
+                           state_dir=state_dir)
+    return result
+
+
+def reset_shared_guards() -> None:
+    """Reset process-local UpstreamRiskGuard leases (for tests / recovery)."""
+    for guard in _GUARDS.values():
+        guard.reset()

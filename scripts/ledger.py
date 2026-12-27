@@ -16,7 +16,7 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 CST = timezone(timedelta(hours=8))
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_STATE_DIR = Path(os.environ.get("AIHUB_STATE_DIR") or str(_REPO_ROOT / "state"))
+DEFAULT_STATE_DIR = Path(os.environ.get("AIHUB_STATE_DIR") or str(Path.home() / ".aihub" / "state"))
 _LOCK = threading.Lock()
 # Marker emitted when upstream SSE carries no credit usage.
 CREDITS_NOT_REPORTED = "not_reported_by_sse"

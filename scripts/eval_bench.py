@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Multi-Model Objective Calibration Benchmark Runner for AIHub v2.0."""
+"""Multi-Model Objective Calibration Benchmark Runner for AIHub v2.5.0."""
 
 from __future__ import annotations
+
+__version__ = "2.5.0"
 
 import argparse
 import concurrent.futures
@@ -234,8 +236,8 @@ def _percentile(values: List[float], pct: float) -> float:
 
 def _extract_token_counts(usage: Any) -> Tuple[int, int, int]:
     u = usage if isinstance(usage, dict) else {}
-    in_t = int(u.get("inputTokens") or u.get("input_tokens") or u.get("input") or 0)
-    out_t = int(u.get("outputTokens") or u.get("output_tokens") or u.get("output") or 0)
+    in_t = int(u.get("inputTokens") or u.get("input_tokens") or u.get("prompt_tokens") or u.get("input") or 0)
+    out_t = int(u.get("outputTokens") or u.get("output_tokens") or u.get("completion_tokens") or u.get("output") or 0)
     tot_t = int(u.get("totalTokens") or u.get("total_tokens") or u.get("total") or 0)
     return in_t, out_t, tot_t or (in_t + out_t)
 
@@ -271,6 +273,7 @@ def _live_execute_target(
             max_concurrency=workers,
             timeout=timeout,
             fail_fast=False,
+            reasoning_effort=reasoning,
         )
         out: List[Dict[str, Any]] = []
         for idx, res in enumerate(raw_results):
@@ -293,6 +296,11 @@ def _live_execute_target(
                     response_chars=len(text),
                     input_tokens=in_t,
                     output_tokens=out_t,
+                    cost_credits=0.0 if res.get("total_credits") is None else float(res.get("total_credits")),
+                    credits_source=(
+                        res.get("credits_source")
+                        or (ledger.CREDITS_NOT_REPORTED if res.get("total_credits") is None else None)
+                    ),
                     tag=f"{target['safe_id']}:{items[idx]['id']}",
                     error=res.get("error"),
                 )
@@ -336,7 +344,8 @@ def _live_execute_target(
                         response_chars=len(text),
                         input_tokens=in_t,
                         output_tokens=out_t,
-                        cost_credits=float(res.get("cost") or 0.0),
+                        cost_credits=0.0 if res.get("cost") is None else float(res.get("cost")),
+                        credits_source=ledger.CREDITS_NOT_REPORTED if res.get("cost") is None else None,
                         tag=f"{target['safe_id']}:{items[idx]['id']}",
                     )
                 except Exception as exc:
@@ -413,6 +422,7 @@ def _aggregate_target(
     tot_tok = 0
     dispatch_errors = 0
     capability_failures = 0
+    completed_tokens = 0
     completed_calls = 0
     completed_passed = 0
     json_req_calls = 0
@@ -446,6 +456,7 @@ def _aggregate_target(
             if ok_call:
                 if item["category"] != "negative_controls":
                     completed_calls += 1
+                    completed_tokens += sum_t
                     if grade["passed"]:
                         completed_passed += 1
                     else:
@@ -467,6 +478,7 @@ def _aggregate_target(
 
             per_item_repeats[idx].append(
                 {
+                    "reasoning_level": target.get("reasoning_level"),
                     "call_ok": ok_call,
                     "passed": bool(grade["passed"]),
                     "json_required": grade["json_required"],
@@ -514,6 +526,7 @@ def _aggregate_target(
                 "usage": first["usage"],
                 "error": first["error"],
                 "response_preview": first["response_preview"],
+                "reasoning_level": target.get("reasoning_level"),
                 "repeat_outcomes": [{"call_ok": r["call_ok"], "passed": r["passed"], "error": r["error"]} for r in runs],
             }
         )
@@ -542,7 +555,9 @@ def _aggregate_target(
             )
 
     total_calls = len(items) * n_repeats
+    # Majority of pass/fail grades, not a vote over answer content.
     metrics = {
+        "maj_at_k": round(reg_passed_maj / len(reg_recs), 4) if reg_recs else 0.0,
         "repeats": n_repeats,
         "tasks_total": len(reg_recs),
         "tasks_passed": reg_passed_maj,
@@ -551,7 +566,7 @@ def _aggregate_target(
         "std_pass_rate": round(std_pass, 4),
         "pass_at_1": round(mean_pass, 4),
         "pass_at_k": round(reg_passed_any / len(reg_recs), 4) if reg_recs else 0.0,
-        "maj_at_k": round(reg_passed_maj / len(reg_recs), 4) if reg_recs else 0.0,
+        "pass_majority_at_k": round(reg_passed_maj / len(reg_recs), 4) if reg_recs else 0.0,
         "effective_pass_rate": round(completed_passed / completed_calls, 4) if completed_calls > 0 else 0.0,
         "completed_calls": completed_calls,
         "dispatch_errors": dispatch_errors,
@@ -570,7 +585,7 @@ def _aggregate_target(
         "input_tokens": tot_in,
         "output_tokens": tot_out,
         "total_tokens": tot_tok,
-        "pass_per_10k_tokens": round(completed_passed / (tot_tok / 10000.0), 3) if tot_tok > 0 else None,
+        "pass_per_10k_tokens": round(completed_passed / (completed_tokens / 10000.0), 3) if completed_tokens > 0 else None,
     }
     return {"target": target, "metrics": metrics, "results": records}
 
@@ -589,7 +604,7 @@ def render_report_markdown(summary: Dict[str, Any]) -> str:
     ]
     if repeats > 1:
         lines.extend([
-            "| Target | pass@1 ± std | pass@k | Maj@k | Effective Pass | Dispatch Err | Neg Controls | JSON Compliance | Tool Leaks | p50 / p95 (s) | Total Tokens | Pass / 10K tok |",
+            "| Target | pass@1 ± std | pass@k | pass_majority@k | Effective Pass | Dispatch Err | Neg Controls | JSON Compliance | Tool Leaks | p50 / p95 (s) | Total Tokens | Pass / 10K tok |",
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ])
     else:
@@ -610,7 +625,7 @@ def render_report_markdown(summary: Dict[str, Any]) -> str:
                 f"| `{t['spec']}` "
                 f"| {m.get('pass_at_1', 0)*100:.1f}% ± {m.get('std_pass_rate', 0)*100:.1f}% "
                 f"| {m.get('pass_at_k', 0)*100:.1f}% "
-                f"| {m['tasks_passed']}/{m['tasks_total']} ({m.get('maj_at_k', 0)*100:.1f}%) "
+                f"| {m['tasks_passed']}/{m['tasks_total']} ({m.get('pass_majority_at_k', 0)*100:.1f}%) "
                 f"| {eff_str} | {disp_err} "
                 f"| {m['neg_controls_passed']}/{m['neg_controls_total']} ({m['neg_control_pass_rate']*100:.1f}%) "
                 f"| {m['json_compliant_total']}/{m['json_required_total']} ({m['json_compliance_rate']*100:.1f}%) "
@@ -675,7 +690,7 @@ def run_benchmark(
     neg = list(dataset.get("negative_controls") or [])
     all_items = tasks + neg
     if limit is not None and limit >= 0:
-        all_items = all_items[:limit]
+        all_items = [i for i in all_items if i["category"] != "negative_controls"][:limit] + [i for i in all_items if i["category"] == "negative_controls"]
 
     categories = list(
         dataset.get("categories")
@@ -735,6 +750,11 @@ def run_benchmark(
 
 
 def main() -> int:
+    if __package__:
+        from .env_loader import load_env
+    else:
+        from env_loader import load_env
+    load_env()
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             try:
@@ -769,7 +789,7 @@ def main() -> int:
     neg_cnt = len(dataset.get("negative_controls") or [])
 
     if args.dry_run:
-        eval_cnt = min(tasks_cnt + neg_cnt, args.limit) if args.limit is not None else (tasks_cnt + neg_cnt)
+        eval_cnt = min(tasks_cnt, max(0, args.limit)) + neg_cnt if args.limit is not None else (tasks_cnt + neg_cnt)
         print(
             json.dumps(
                 {

@@ -151,7 +151,7 @@ def resolve_provider_config(provider: str) -> Dict[str, Any]:
     if norm == "custom":
         ready = bool(base_url)
     elif norm == "ollama":
-        ready = bool(os.environ.get(spec["env_base"], "").strip() or os.environ.get(spec["env_model"], "").strip())
+        ready = bool(base_url)
     else:
         ready = bool(api_key and base_url)
 
@@ -186,6 +186,8 @@ def check_status(provider: str = "xai", *, offline: bool = True, timeout: int = 
         "models_count": len(cfg["models"]),
         "offline": offline,
     }
+    if cfg["provider"] == "ollama":
+        out["hint"] = "Start ollama serve and pull the configured model; default http://127.0.0.1:11434/v1. Set OLLAMA_BASE_URL to override. Offline readiness is configuration only."
     if not offline and cfg["base_url"] and (cfg["has_api_key"] or not cfg["requires_key"]):
         try:
             models = list_models(provider=cfg["provider"], offline=False, timeout=timeout)
@@ -230,21 +232,56 @@ def list_models(provider: str = "xai", *, offline: bool = True, timeout: int = 8
     return out or builtins
 
 
+_CREDIT_KEYS = ("total_credits", "cost_credits", "cost", "credit")
+
+
+def _numeric_credit(value: Any) -> Optional[float]:
+    """Return a finite reported credit amount, or None when the value is not a cost."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = value.strip().replace(",", "")
+        if not value:
+            return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def _reported_credits(*mappings: Any) -> Optional[float]:
+    """Return the first credit amount the upstream actually reported."""
+    for mapping in mappings:
+        if not isinstance(mapping, dict):
+            continue
+        for key in _CREDIT_KEYS:
+            if key not in mapping:
+                continue
+            number = _numeric_credit(mapping.get(key))
+            if number is not None:
+                return number
+    return None
+
+
 def _parse_sse_stream(
     lines_iter: Iterable[Union[str, bytes]],
     started_mono: float,
-) -> Tuple[str, str, Dict[str, Any], Optional[float], Optional[float], int]:
-    """Parse OpenAI-compatible SSE stream into (content, reasoning, usage, ttft_ms, gen_s, chunks)."""
+) -> Tuple[str, str, Dict[str, Any], Optional[float], Optional[float], int, Optional[float]]:
+    """Parse OpenAI-compatible SSE stream into (content, reasoning, usage, ttft_ms, gen_s, chunks, reported_credits)."""
     content_parts: List[str] = []
     reasoning_parts: List[str] = []
     usage: Dict[str, Any] = {}
+    reported_credits: Optional[float] = None
     first_token_mono: Optional[float] = None
     chunk_count = 0
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     buf = ""
 
     def _handle_line(raw_line: str) -> bool:
-        nonlocal usage, first_token_mono, chunk_count
+        nonlocal usage, first_token_mono, chunk_count, reported_credits
         line = raw_line.rstrip("\r\n").strip()
         if not line or line.startswith(":") or not line.startswith("data:"):
             return True
@@ -261,6 +298,9 @@ def _parse_sse_stream(
             return True
         if isinstance(obj.get("usage"), dict) and obj["usage"]:
             usage = obj["usage"]
+        found_credits = _reported_credits(obj, obj.get("usage") if isinstance(obj.get("usage"), dict) else None)
+        if found_credits is not None:
+            reported_credits = found_credits
         if isinstance(obj.get("error"), dict):
             msg = obj["error"].get("message") or obj["error"].get("code") or "Upstream SSE error"
             raise RuntimeError(_sanitize_error(msg))
@@ -309,7 +349,7 @@ def _parse_sse_stream(
     end_mono = time.monotonic()
     ttft_ms = round((first_token_mono - started_mono) * 1000.0, 1) if first_token_mono is not None else None
     gen_s = round(max(0.0, end_mono - first_token_mono), 3) if first_token_mono is not None else None
-    return "".join(content_parts).strip(), "".join(reasoning_parts).strip(), usage, ttft_ms, gen_s, chunk_count
+    return "".join(content_parts).strip(), "".join(reasoning_parts).strip(), usage, ttft_ms, gen_s, chunk_count, reported_credits
 
 
 def _read_http_error(exc: urllib.error.HTTPError) -> str:
@@ -351,15 +391,17 @@ def query(
     *,
     provider: str = "xai",
     timeout: int = 120,
+    reasoning_effort: Optional[str] = None,
     system_prompt: Optional[str] = None,
     max_tokens: Optional[int] = None,
     temperature: Optional[float] = None,
     stream: bool = True,
     return_usage: bool = False,
     as_dict: bool = False,
+    messages: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Any:
     """Send a chat completion request to any OpenAI-compatible provider (xAI, OpenAI, DeepSeek, Ollama, etc.)."""
-    if not isinstance(prompt, str) or not prompt.strip():
+    if messages is None and (not isinstance(prompt, str) or not prompt.strip()):
         raise ValueError("Prompt must be a non-empty string.")
     cfg = resolve_provider_config(provider)
     norm_prov = cfg["provider"]
@@ -373,20 +415,36 @@ def query(
     eff_model = str(model or cfg["default_model"]).strip()
     want_dict = bool(return_usage or as_dict)
 
-    messages: List[Dict[str, str]] = []
-    if system_prompt and system_prompt.strip():
-        messages.append({"role": "system", "content": system_prompt.strip()})
-    messages.append({"role": "user", "content": prompt})
+    chat_messages: List[Dict[str, str]] = []
+    if messages is not None:
+        # Preserve caller role structure (system/user/assistant turns) instead of
+        # collapsing it into one user message. Only role + text content are sent.
+        if not isinstance(messages, (list, tuple)) or not messages:
+            raise ValueError("'messages' must be a non-empty list.")
+        for msg in messages:
+            if not isinstance(msg, dict):
+                raise ValueError("Each item in 'messages' must be an object.")
+            content = msg.get("content")
+            if isinstance(content, str) and content.strip():
+                chat_messages.append({"role": str(msg.get("role") or "user").strip().lower() or "user", "content": content})
+        if not chat_messages:
+            raise ValueError("'messages' contains no non-empty text content.")
+    else:
+        if system_prompt and system_prompt.strip():
+            chat_messages.append({"role": "system", "content": system_prompt.strip()})
+        chat_messages.append({"role": "user", "content": prompt})
 
     payload: Dict[str, Any] = {
         "model": eff_model,
-        "messages": messages,
+        "messages": chat_messages,
         "stream": bool(stream),
     }
     if stream:
         payload["stream_options"] = {"include_usage": True}
     if max_tokens is not None and int(max_tokens) > 0:
         payload["max_tokens"] = int(max_tokens)
+    if reasoning_effort is not None:
+        payload["reasoning_effort"] = reasoning_effort
     if temperature is not None:
         payload["temperature"] = float(temperature)
 
@@ -402,6 +460,7 @@ def query(
     text = ""
     reasoning = ""
     usage: Dict[str, Any] = {}
+    reported_credits: Optional[float] = None
     ttft_ms: Optional[float] = None
     gen_s: Optional[float] = None
     chunks = 0
@@ -419,21 +478,7 @@ def query(
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=max(1.0, remaining)) as resp:
-                ctype = str(resp.headers.get("Content-Type") or "").lower()
-                if stream and "text/event-stream" in ctype:
-                    text, reasoning, usage, ttft_ms, gen_s, chunks = _parse_sse_stream(resp, attempt_started_mono)
-                else:
-                    raw = resp.read().decode("utf-8", errors="replace")
-                    obj = json.loads(raw)
-                    actual_model = str(obj.get("model") or eff_model)
-                    usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
-                    choices = obj.get("choices") or []
-                    if choices and isinstance(choices[0], dict):
-                        msg = choices[0].get("message") or {}
-                        text = str(msg.get("content") or "").strip()
-                        reasoning = str(msg.get("reasoning_content") or "").strip()
-            break
+            resp = urllib.request.urlopen(req, timeout=max(1.0, remaining))
         except urllib.error.HTTPError as exc:
             detail = _read_http_error(exc)
             if exc.code in (429, 502, 503, 504) and attempt < max_attempts - 1:
@@ -447,6 +492,23 @@ def query(
                 time.sleep(min(2.0, 0.4 * (2 ** attempt)))
                 continue
             raise RuntimeError(f"{norm_prov}:{eff_model} transport error: {_sanitize_error(exc)}") from exc
+
+        with resp:
+            ctype = str(resp.headers.get("Content-Type") or "").lower()
+            if stream and "text/event-stream" in ctype:
+                text, reasoning, usage, ttft_ms, gen_s, chunks, reported_credits = _parse_sse_stream(resp, attempt_started_mono)
+            else:
+                raw = resp.read().decode("utf-8", errors="replace")
+                obj = json.loads(raw)
+                actual_model = str(obj.get("model") or eff_model)
+                usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
+                reported_credits = _reported_credits(obj, usage)
+                choices = obj.get("choices") or []
+                if choices and isinstance(choices[0], dict):
+                    msg = choices[0].get("message") or {}
+                    text = str(msg.get("content") or "").strip()
+                    reasoning = str(msg.get("reasoning_content") or "").strip()
+        break
 
     if not text and reasoning:
         text = reasoning
@@ -481,7 +543,8 @@ def query(
         "e2e_tok_s": spd["e2e_tok_s"],
         "output_tokens": spd["output_tokens"],
         "tok_estimated": spd["tok_estimated"],
-        "total_credits": 0.0,
+        "total_credits": reported_credits,
+        "credits_source": None if reported_credits is not None else ledger.CREDITS_NOT_REPORTED,
     }
 
 
@@ -493,6 +556,7 @@ def batch_query(
     max_concurrency: int = DEFAULT_CONCURRENCY,
     timeout: int = 120,
     models: Optional[Sequence[Optional[str]]] = None,
+    reasoning_effort: Optional[str] = None,
     fail_fast: bool = False,
     on_result: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> List[Dict[str, Any]]:
@@ -508,7 +572,7 @@ def batch_query(
         t0 = time.perf_counter()
         eff_model = model_seq[idx]
         try:
-            res = query(prompt_list[idx], model=eff_model, provider=provider, timeout=timeout, as_dict=True)
+            res = query(prompt_list[idx], model=eff_model, provider=provider, timeout=timeout, as_dict=True, reasoning_effort=reasoning_effort)
             res["index"] = idx
             return res
         except Exception as exc:

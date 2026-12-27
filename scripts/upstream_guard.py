@@ -78,7 +78,7 @@ _SENSITIVE_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
         re.compile(
             r'(["\'](?:operationToken|operToken|encryptedToken|refresh_token|access_token|'
             r'token|apiKey|api_key|deviceId|device_id|installId|install_id|X-Token|sessionKey|'
-            r'session_key|secret|password)["\']\s*:\s*["\'])((?:[^"\\]|\\.)+)(["\'])',
+            r'session_key|[A-Za-z0-9_]*secret[A-Za-z0-9_]*|[A-Za-z0-9_]*password)["\']\s*:\s*["\'])((?:[^"\\]|\\.)+)(["\'])',
             re.IGNORECASE,
         ),
         r"\1<REDACTED>\3",
@@ -88,7 +88,7 @@ _SENSITIVE_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
         re.compile(
             r"(?<![A-Za-z0-9_])((?:operationToken|operToken|encryptedToken|refresh_token|access_token|"
             r"token|X-Token|apiKey|api_key|deviceId|device_id|installId|install_id|sessionKey|"
-            r"session_key|secret|password)\s*[:=]\s*)([^\s\"',;&|]+)",
+            r"session_key|[A-Za-z0-9_]*secret[A-Za-z0-9_]*|[A-Za-z0-9_]*password)\s*[:=]\s*)([^\s\"',;&|]+)",
             re.IGNORECASE,
         ),
         r"\1<REDACTED>",
@@ -131,12 +131,12 @@ _PRIVACY_PREFLIGHT_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("private_key_pem", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
     ("jwt_token", re.compile(r"eyJ[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{4,}")),
     ("api_key_sk", re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{12,}", re.IGNORECASE)),
-    ("bearer_header", re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{6,}", re.IGNORECASE)),
+    ("bearer_header", re.compile(r"Bearer\s+[A-Za-z0-9._~+/=-]{6,}", re.IGNORECASE)),
     (
         "credential_assignment",
         re.compile(
             r"(?<![A-Za-z0-9_])(?:operationToken|operToken|encryptedToken|refresh_token|access_token|"
-            r"api_key|apiKey|sessionKey|session_key|password)\s*[:=]\s*['\"]?[^\s\"',;&|]{4,}",
+            r"api_key|apiKey|sessionKey|session_key|[A-Za-z0-9_]*secret[A-Za-z0-9_]*|[A-Za-z0-9_]*password)\s*[:=]\s*['\"]?[^\s\"',;&|]{4,}",
             re.IGNORECASE,
         ),
     ),

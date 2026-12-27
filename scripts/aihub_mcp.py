@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
 import os
@@ -21,7 +22,7 @@ else:
     import squad
 
 
-SERVER_INFO = {"name": "aihub-oss", "version": "2.2.0"}
+SERVER_INFO = {"name": "aihub-oss", "version": "2.5.0"}
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 
 CREW_PRESETS: Dict[str, List[str]] = {
@@ -236,6 +237,30 @@ class InvalidParamsError(Exception):
     pass
 
 
+def _validate_schema(value, schema, path="arguments"):
+    types = {"string": str, "integer": int, "boolean": bool, "array": list, "object": dict}
+    kind = schema.get("type")
+    if kind in types and type(value) is not types[kind]:
+        raise InvalidParamsError(f"{path} must be {kind}")
+    if "enum" in schema and value not in schema["enum"]:
+        raise InvalidParamsError(f"{path} has invalid value")
+    if kind == "integer":
+        if value < schema.get("minimum", value) or value > schema.get("maximum", value):
+            raise InvalidParamsError(f"{path} out of bounds")
+    if kind == "object":
+        props = schema.get("properties", {})
+        if any(k not in value for k in schema.get("required", [])):
+            raise InvalidParamsError(f"{path} missing required field")
+        if schema.get("additionalProperties") is False and value.keys() - props.keys():
+            raise InvalidParamsError(f"{path} contains unknown fields")
+        for key, item in value.items():
+            if key in props:
+                _validate_schema(item, props[key], f"{path}.{key}")
+    if kind == "array" and "items" in schema:
+        for item in value:
+            _validate_schema(item, schema["items"], path + "[]")
+
+
 def _int_arg(args: Dict[str, Any], key: str, default: int, *, min_val: int = 1, max_val: Optional[int] = None) -> int:
     raw = args.get(key)
     if raw is None:
@@ -390,6 +415,8 @@ def handle_rpc_message(msg: Any) -> Optional[Dict[str, Any]]:
         if name not in _TOOL_HANDLERS or not isinstance(arguments, dict):
             return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": f"Invalid tool call: {name!r}"}}
         try:
+            schema = next(t["inputSchema"] for t in TOOLS_SCHEMA if t["name"] == name)
+            _validate_schema(arguments, schema)
             with contextlib.redirect_stdout(sys.stderr):
                 return {"jsonrpc": "2.0", "id": req_id, "result": _TOOL_HANDLERS[name](arguments)}
         except InvalidParamsError as exc:
@@ -400,6 +427,14 @@ def handle_rpc_message(msg: Any) -> Optional[Dict[str, Any]]:
 
 
 def main() -> int:
+    if __package__:
+        from .env_loader import load_env
+    else:
+        from env_loader import load_env
+    load_env()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version=SERVER_INFO["version"])
+    parser.parse_args()
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
     while True:
         raw_line = sys.stdin.buffer.readline()

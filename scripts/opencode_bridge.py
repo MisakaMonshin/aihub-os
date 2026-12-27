@@ -278,6 +278,7 @@ def _extract_ndjson_result(stdout_raw: str) -> Dict[str, Any]:
     text_parts: List[str] = []
     errors: List[str] = []
     total_cost = 0.0
+    saw_cost = False
     tokens: Dict[str, Any] = {}
     finish_reason: Optional[str] = None
     event_count = 0
@@ -302,10 +303,12 @@ def _extract_ndjson_result(stdout_raw: str) -> Dict[str, Any]:
             if isinstance(txt, str) and txt:
                 text_parts.append(txt)
         elif etype == "step_finish":
-            try:
-                total_cost += float(part.get("cost") or 0.0)
-            except (TypeError, ValueError):
-                pass
+            if "cost" in part and part.get("cost") is not None and not isinstance(part.get("cost"), bool):
+                try:
+                    total_cost += float(part.get("cost"))
+                    saw_cost = True
+                except (TypeError, ValueError):
+                    pass
             if isinstance(part.get("tokens"), dict):
                 tokens = part["tokens"]
             if part.get("reason"):
@@ -320,7 +323,7 @@ def _extract_ndjson_result(stdout_raw: str) -> Dict[str, Any]:
     response_text = "\n".join(p.strip() for p in text_parts if p.strip()).strip()
     return {
         "response": response_text,
-        "cost": total_cost,
+        "cost": total_cost if saw_cost else None,
         "tokens": tokens,
         "finish_reason": finish_reason,
         "errors": errors,

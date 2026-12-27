@@ -7,7 +7,7 @@
 
 **AIHub-OSS** is a lightweight, self-contained **Python 3.12 standard-library** AI orchestration hub built for reliable multi-model engineering workflows across **xAI Grok**, **OpenAI**, **DeepSeek**, **OpenRouter**, **StepFun**, **local Ollama**, **OpenCode CLI**, and custom OpenAI-compatible endpoints.
 
-> 简体中文简介：零三方依赖（纯 Python 3.12 标准库）的多模型智能路由网关与工程协作中枢，原生支持 **xAI Grok**、OpenAI、DeepSeek、Ollama 与 OpenCode，内置语义档位降级与熔断器、文件锁原子账本、OpenAI 兼容 SSE 网关、12 工具 stdio MCP Server、两阶段并行审查（含 **Goldfish 零历史盲审**）及 `maj@k` 客观基准评测套件。
+> 简体中文简介：零三方依赖（纯 Python 3.12 标准库）的多模型智能路由网关与工程协作中枢，原生支持 **xAI Grok**、OpenAI、DeepSeek、Ollama 与 OpenCode，内置语义档位降级与熔断器、文件锁原子账本、OpenAI 兼容 SSE 网关、12 工具 stdio MCP Server、两阶段并行审查（含 **Goldfish 零历史盲审**）及 `pass_majority@k` 客观基准评测套件。
 
 ---
 
@@ -21,7 +21,7 @@ flowchart LR
     Router["router.py (Semantic Tiers: free / flash / pro / flagship)"]
     Ledger["ledger.py (Locked JSONL + Atomic health.json + TTFT / tok/s)"]
     Squad["squad.py (Parallel Workers + Goldfish Blind Review + Lead Filter)"]
-    Bench["eval_bench.py (maj@k, Fake-Tool Leak & Negative Controls)"]
+    Bench["eval_bench.py (pass_majority@k, Fake-Tool Leak & Negative Controls)"]
     Providers["Standard Adapters: xAI Grok · OpenAI · DeepSeek · OpenRouter · Ollama · StepFun · OpenCode"]
 
     Client --> Proxy --> Router
@@ -45,7 +45,8 @@ flowchart LR
 - **Streaming Telemetry (`TTFT` & Generation `tok/s`)**:
   - Incremental SSE chunk parser captures real first-token latency (`ttft_ms`), active generation speed (`tok_s`), end-to-end throughput (`e2e_tok_s`), and guards against buffered whole-response flushes skewing streaming benchmarks.
 - **Local OpenAI-Compatible HTTP + SSE Gateway (`openai_proxy.py`)**:
-  - Binds strictly to loopback (`127.0.0.1` / `localhost` / `::1`) without authentication by default for local IDE/CLI ergonomics; set `AIHUB_PROXY_API_KEY` to enforce Bearer token verification (returning HTTP `401` + `Connection: close`), with virtual `tier/*` models, `/v1/models`, `/v1/images/generations`, and deadline-aware SSE keepalive pings.
+  - Binds strictly to loopback (`127.0.0.1` / `localhost` / `::1`). Auth is required by default: set `AIHUB_PROXY_API_KEY` or let startup mint an ephemeral local Bearer token. DANGEROUS escape hatch: `--allow-unauthenticated` disables Bearer checks (loopback only; never expose). Browser `Origin` values are denied unless listed in comma-separated `AIHUB_PROXY_ALLOWED_ORIGINS` (no `*`). CLI/SDK requests with no `Origin` are allowed when authenticated. OPTIONS preflight enforces Origin/Host but cannot carry Authorization. Virtual `tier/*` models, `/v1/models`, `/v1/images/generations`, and deadline-aware SSE keepalive pings remain available.
+  - **Plain-text routing proxy**: this gateway routes plain-text chat only. It does not pass IDE `tools` / `tool_calls` (nor `temperature` / `max_tokens`) through to upstreams, and it never returns `tool_calls`. Multi-turn `messages` keep their `system` / `user` / `assistant` role structure when sent to OpenAI-compatible upstreams; the OpenCode CLI backend receives one plain-text transcript with role labels instead. A message whose `role` is anything else (for example `tool` or `function`) is rejected with HTTP 400 and a clear error; it is never silently rewritten to `user`. Image requests (messages containing `image_url`) stay on the vision path, which has no messages channel, so the vision backend receives one role-labeled plain-text transcript (`[role]` followed by the content) instead of structured messages. The proxy path does not prepend the `INLINE_ONLY_RULE` worker preamble. SSE is not true upstream streaming: the proxy waits for the full completion, sends keepalive comments meanwhile, then emits the finished text in chunks.
 - **Native Stdio MCP Server (`aihub_mcp.py`)**:
   - Exposes 12 JSON-RPC 2.0 tools (`aihub_ask`, `aihub_crew`, `aihub_squad`, `aihub_status`, `aihub_ledger`, `aihub_vision`, `aihub_generate_image`, `academy_*`) with strict single-source JSON Schemas (`additionalProperties: false`, explicit enums, and numeric bounds).
 - **Two-Stage Hierarchical Squads & `goldfish` Zero-History Blind Review (`squad.py`)**:
@@ -57,7 +58,7 @@ flowchart LR
   - Zero-dependency per-channel policy guard enforcing concurrency caps, sliding per-minute rate limits, synthetic-probe blocking, and generation-fenced half-open circuit recovery (with conservative fail-closed handling on clock errors).
   - Includes `redact_sensitive()` / `redact_obj()` and `preflight_prompt_privacy()` / `assert_privacy_clean()` to catch accidental secret leaks before outbound dispatch without echoing matched tokens.
 - **Objective Calibration Benchmark Harness (`eval_bench.py` + `benchmarks/golden_v1.json`)**:
-  - Runs 40-task deterministic checks across coding, reasoning, structured JSON, and adversarial formatting, measuring pass rate, `maj@k`, simulated `<tool_call>` leak detection, and latency.
+  - Runs 40-task deterministic checks across coding, reasoning, structured JSON, and adversarial formatting, measuring pass rate, `pass_majority@k`, simulated `<tool_call>` leak detection, and latency.
 
 ---
 
@@ -65,7 +66,7 @@ flowchart LR
 
 ### 1. Configure Environment Variables (Optional / Bring Your Own Keys)
 
-Copy `.env.example` and set the providers you want to use (no keys are stored in the repository):
+Copy `.env.example` to `.env` in the project root or current working directory. CLI entrypoints load that file with the stdlib only and never override existing process environment variables. You can also export variables directly (no keys are stored in the repository):
 
 ```powershell
 # Example: Use xAI Grok + local Ollama
@@ -123,8 +124,8 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 
 ## Guides & Ecosystem Integrations
 
-- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — Version history and milestone release notes (v2.2.0 → v2.4.0).
-- [**Gemini Local MCP + Tailscale Funnel 加固版使用指南**](docs/GEMINI_LOCAL_MCP_GUIDE.md) — Connect Gemini Web/Desktop/Mobile securely to a single local project directory on port `:8788` (alongside AIHub-OSS `:8787`) with OAuth 2.1 (PKCE `S256`), rate limiting, path sandboxing, Windows tray controls, and encoding hygiene tips.
+- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — Version history and milestone release notes (v2.2.0 → v2.5.0).
+- [**Gemini Local MCP + Tailscale Funnel 加固版使用指南**](docs/GEMINI_LOCAL_MCP_GUIDE.md) — External companion local-project guide, retained for convenience; its implementation is not core source owned by this repository. Connect Gemini Web/Desktop/Mobile securely to a single local project directory on port `:8788` (alongside AIHub-OSS `:8787`) with OAuth 2.1 (PKCE `S256`), rate limiting, path sandboxing, Windows tray controls, and encoding hygiene tips.
 
 ---
 
@@ -140,3 +141,8 @@ python -B -m unittest discover -s tests -p "test_*.py" -v
 ## License
 
 [MIT](LICENSE)
+
+
+Squad `basic_approved` contains grading suggestions only; it never applies code changes. Worker prompts are capped at 24,000 characters before privacy preflight. Benchmark `@reasoning` is forwarded as `reasoning_effort` to compatible APIs; provider support varies. `--limit` limits regular tasks and retains all negative controls.
+
+CLI entrypoints load `.env` from the current directory and project root without overriding existing environment variables. Ollama defaults to `http://127.0.0.1:11434/v1`; start `ollama serve` and pull your model, or configure `OLLAMA_BASE_URL` and `OLLAMA_MODEL`. Offline readiness indicates configuration, not a successful connection. State defaults to `~/.aihub/state` (override with `AIHUB_STATE_DIR`).

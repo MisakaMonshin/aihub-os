@@ -59,7 +59,7 @@ class GuardIntegrationTests(unittest.TestCase):
         self.blocked(squad.run_squad, jobs=["ok"], hub=self.hub)
         self.hub.dispatch.assert_called_once()
 
-    @mock.patch.dict(os.environ, AIHUB_PROXY_API_KEY="")
+    @mock.patch.dict(os.environ, AIHUB_PROXY_API_KEY="test-local-auth")
     def test_proxy_rejects_before_stream_or_image(self):
         dispatch = mock.Mock()
         with openai_proxy.create_server(port=0, route_fn=dispatch, direct_fn=dispatch,
@@ -75,7 +75,7 @@ class GuardIntegrationTests(unittest.TestCase):
                     conn = http.client.HTTPConnection(*server.server_address, timeout=3)
                     try:
                         conn.request("POST", "/v1/" + path, json.dumps(body),
-                                     {"Content-Type": "application/json"})
+                                     {"Content-Type": "application/json", "Authorization": "Bearer test-local-auth"})
                         res = conn.getresponse()
                         self.assertEqual(res.status, 400)
                         self.assertEqual(json.load(res), {"error": {

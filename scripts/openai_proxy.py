@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import hmac
+import secrets
 import json
 import os
 from pathlib import Path
@@ -108,6 +110,43 @@ def flatten_openai_messages(messages: Any) -> str:
     return "\n\n".join(f"[{r}]\n{t}" for r, t in cleaned)
 
 
+_PROXY_MESSAGE_ROLES = ("system", "developer", "user", "assistant")
+
+
+def normalize_openai_messages(messages: Any) -> List[Dict[str, str]]:
+    """Keep the caller's multi-turn role structure as separate {role, content} messages.
+
+    Only role and plain text are kept. tools / tool_calls / function calls are not
+    forwarded: this gateway is a plain-text routing proxy. A role outside
+    system / developer / user / assistant is rejected with ValueError (HTTP 400).
+    """
+    if not isinstance(messages, list) or not messages:
+        raise ValueError("'messages' must be a non-empty list.")
+    kept: List[Dict[str, str]] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            raise ValueError("Each item in 'messages' must be an object.")
+        role = str(msg.get("role") or "user").strip().lower() or "user"
+        if role not in _PROXY_MESSAGE_ROLES:
+            # Never silently rewrite an unknown role (e.g. tool / function) into user.
+            raise ValueError(
+                f"Unsupported message role {role!r}. Supported roles: "
+                + ", ".join(_PROXY_MESSAGE_ROLES)
+                + ". This plain-text routing proxy does not accept tool or function messages."
+            )
+        text = _extract_message_text(msg.get("content")).strip()
+        if text:
+            kept.append({"role": role, "content": text})
+    if not kept:
+        raise ValueError("'messages' contains no non-empty text content.")
+    return kept
+
+
+def role_labeled_transcript(messages: List[Dict[str, str]]) -> str:
+    """Render normalized messages as a plain-text transcript with [role] labels."""
+    return "\n\n".join(f"[{m['role']}]\n{m['content']}" for m in messages)
+
+
 def extract_openai_images(messages: Any) -> List[str]:
     if not isinstance(messages, list):
         return []
@@ -152,6 +191,7 @@ def resolve_proxy_model(model_name: Optional[str]) -> Tuple[str, str, Optional[s
 
 
 class AIHubHTTPServer(ThreadingHTTPServer):
+    allow_unauthenticated = False
     daemon_threads = True
     allow_reuse_address = True
 
@@ -187,7 +227,10 @@ class OpenAIProxyHandler(BaseHTTPRequestHandler):
         return
 
     def _send_cors_headers(self) -> None:
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = self.headers.get("Origin")
+        if origin and origin in self._allowed_origins():
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-AIHub-Tag")
 
@@ -203,18 +246,35 @@ class OpenAIProxyHandler(BaseHTTPRequestHandler):
         self.wfile.write(encoded)
 
     def _send_error_json(self, status: int, message: str, err_type: str = "invalid_request_error", *, close_conn: bool = False) -> None:
-        self._send_json(status, {"error": {"message": message, "type": err_type, "code": status}}, close_conn=close_conn)
+        self._send_json(status, {"error": {"message": upstream_guard.redact_sensitive(message), "type": err_type, "code": status}}, close_conn=close_conn)
 
-    def _reject_if_untrusted(self) -> bool:
+    def _allowed_origins(self):
+        return {v.strip() for v in os.environ.get("AIHUB_PROXY_ALLOWED_ORIGINS", "").split(",") if v.strip() and v.strip() != "*"}
+
+    def _reject_bad_origin_or_host(self) -> bool:
+        origin = self.headers.get("Origin")
+        if origin is not None and origin not in self._allowed_origins():
+            self._send_error_json(HTTPStatus.FORBIDDEN, "Origin rejected", "forbidden_origin", close_conn=True)
+            return True
         if not _is_loopback_host_header(self.headers.get("Host")):
             self._send_error_json(HTTPStatus.FORBIDDEN, "Rejected non-loopback Host header.", "forbidden", close_conn=True)
             return True
+        return False
+
+    def _reject_if_untrusted(self) -> bool:
+        if self._reject_bad_origin_or_host():
+            return True
+        if getattr(self.server, "allow_unauthenticated", False):
+            return False
         expected_key = os.environ.get("AIHUB_PROXY_API_KEY", "").strip()
-        if expected_key:
-            auth = str(self.headers.get("Authorization") or "").strip()
-            if auth != f"Bearer {expected_key}":
-                self._send_error_json(HTTPStatus.UNAUTHORIZED, "Invalid or missing Bearer token.", "unauthorized", close_conn=True)
-                return True
+        if not expected_key:
+            self._send_error_json(HTTPStatus.UNAUTHORIZED, "Configure AIHUB_PROXY_API_KEY before use", "unauthorized", close_conn=True)
+            return True
+        auth = str(self.headers.get("Authorization") or "").strip()
+        got = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        if not hmac.compare_digest(got.encode("utf-8"), expected_key.encode("utf-8")):
+            self._send_error_json(HTTPStatus.UNAUTHORIZED, "Invalid or missing Bearer token.", "unauthorized", close_conn=True)
+            return True
         return False
 
     def _read_json_body(self) -> Dict[str, Any]:
@@ -231,6 +291,8 @@ class OpenAIProxyHandler(BaseHTTPRequestHandler):
         return data
 
     def do_OPTIONS(self) -> None:
+        if self._reject_bad_origin_or_host():
+            return
         self.send_response(HTTPStatus.NO_CONTENT)
         self._send_cors_headers()
         self.send_header("Content-Length", "0")
@@ -250,15 +312,20 @@ class OpenAIProxyHandler(BaseHTTPRequestHandler):
             return
         self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown endpoint: {path}", "not_found")
 
-    def _run_completion(self, kind: str, target: str, model_arg: Optional[str], prompt: str, *, images: Optional[List[str]], tag: Optional[str]) -> Dict[str, Any]:
+    def _run_completion(self, kind: str, target: str, model_arg: Optional[str], prompt: str, *, images: Optional[List[str]], tag: Optional[str], messages: Optional[List[Dict[str, str]]] = None) -> Dict[str, Any]:
         srv: AIHubHTTPServer = self.server  # type: ignore[assignment]
         if images:
             return srv.vision_fn(prompt=prompt, images=images, tier=(target if kind == "tier" else "pro"), platform=(None if kind == "tier" else target), model=model_arg, caller="proxy", tag=tag, state_dir=srv.state_dir)
+        # Plain-text routing proxy: do not force the INLINE_ONLY_RULE worker preamble,
+        # and hand the caller's role-structured messages to the router unchanged.
+        extra: Dict[str, Any] = {"inline_only": False}
+        if messages:
+            extra["messages"] = [dict(m) for m in messages]
         if kind == "tier":
-            return srv.route_fn(prompt=prompt, tier=target, caller="proxy", tag=tag, state_dir=srv.state_dir)
-        return srv.direct_fn(platform=target, model=model_arg, prompt=prompt, caller="proxy", tag=tag, state_dir=srv.state_dir)
+            return srv.route_fn(prompt=prompt, tier=target, caller="proxy", tag=tag, state_dir=srv.state_dir, **extra)
+        return srv.direct_fn(platform=target, model=model_arg, prompt=prompt, caller="proxy", tag=tag, state_dir=srv.state_dir, **extra)
 
-    def _handle_sse_completion(self, *, kind: str, target: str, model_arg: Optional[str], requested_model: str, prompt: str, images: Optional[List[str]], tag: Optional[str]) -> None:
+    def _handle_sse_completion(self, *, kind: str, target: str, model_arg: Optional[str], requested_model: str, prompt: str, images: Optional[List[str]], tag: Optional[str], messages: Optional[List[Dict[str, str]]] = None) -> None:
         req_id = f"chatcmpl-{uuid.uuid4().hex[:20]}"
         created = int(time.time())
         try:
@@ -279,9 +346,9 @@ class OpenAIProxyHandler(BaseHTTPRequestHandler):
 
         def _worker() -> None:
             try:
-                result_box["res"] = self._run_completion(kind, target, model_arg, prompt, images=images, tag=tag)
+                result_box["res"] = self._run_completion(kind, target, model_arg, prompt, images=images, tag=tag, messages=messages)
             except Exception as exc:
-                result_box["err"] = str(exc)
+                result_box["err"] = upstream_guard.redact_sensitive(str(exc))
             finally:
                 done_ev.set()
 
@@ -368,11 +435,20 @@ class OpenAIProxyHandler(BaseHTTPRequestHandler):
         try:
             body = self._read_json_body()
             messages = body.get("messages")
-            prompt = flatten_openai_messages(messages)
+            chat_messages = normalize_openai_messages(messages)
+            # Plain-text fallback for backends without a messages channel; roles stay
+            # structured in chat_messages for OpenAI-compatible upstreams.
+            prompt = "\n\n".join(m["content"] for m in chat_messages)
             upstream_guard.assert_privacy_clean(prompt)
+            for m in chat_messages:
+                upstream_guard.assert_privacy_clean(m["content"])
             images = extract_openai_images(messages)
             if images:
                 multimodal.validate_image_inputs(images)
+                # The vision backend takes one prompt string and has no messages
+                # channel, so send a role-labeled plain-text transcript instead of
+                # dropping the multi-turn roles.
+                prompt = role_labeled_transcript(chat_messages)
             requested_model = str(body.get("model") or "tier/free")
             kind, target, model_arg = resolve_proxy_model(requested_model)
         except upstream_guard.PrivacyPreflightError:
@@ -383,11 +459,11 @@ class OpenAIProxyHandler(BaseHTTPRequestHandler):
             return
 
         if _parse_stream_flag(body.get("stream", False)):
-            self._handle_sse_completion(kind=kind, target=target, model_arg=model_arg, requested_model=requested_model, prompt=prompt, images=images, tag=tag)
+            self._handle_sse_completion(kind=kind, target=target, model_arg=model_arg, requested_model=requested_model, prompt=prompt, images=images, tag=tag, messages=chat_messages)
             return
 
         try:
-            res = self._run_completion(kind, target, model_arg, prompt, images=images, tag=tag)
+            res = self._run_completion(kind, target, model_arg, prompt, images=images, tag=tag, messages=chat_messages)
             usage = res.get("usage") if isinstance(res.get("usage"), dict) else {}
             in_tok = _safe_int(usage.get("prompt_tokens") or usage.get("input_tokens"), 0)
             out_tok = _safe_int(usage.get("completion_tokens") or usage.get("output_tokens"), 0)
@@ -413,11 +489,30 @@ def create_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, **kwargs: 
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Local OpenAI-compatible HTTP/SSE proxy for AIHub-OSS")
+    if __package__:
+        from .env_loader import load_env
+    else:
+        from env_loader import load_env
+    load_env()
+    parser = argparse.ArgumentParser(description="Zero-dependency OpenAI-compatible HTTP + SSE proxy for AIHub-OSS")
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument(
+        "--allow-unauthenticated",
+        action="store_true",
+        help="DANGEROUS: allow local requests without Bearer token. Prefer AIHUB_PROXY_API_KEY.",
+    )
     args = parser.parse_args()
+    if not os.environ.get("AIHUB_PROXY_API_KEY", "").strip():
+        if args.allow_unauthenticated:
+            print("[AIHub-OSS Proxy] WARNING: --allow-unauthenticated enabled; Bearer auth disabled. Loopback only.", flush=True)
+        else:
+            token = secrets.token_urlsafe(32)
+            os.environ["AIHUB_PROXY_API_KEY"] = token
+            print("[AIHub-OSS Proxy] Generated ephemeral local Bearer token (override with AIHUB_PROXY_API_KEY).", flush=True)
+            print(f"[AIHub-OSS Proxy] Authorization: Bearer {token}", flush=True)
     srv = create_server(host=args.host, port=args.port)
+    srv.allow_unauthenticated = bool(args.allow_unauthenticated)
     print(f"[AIHub-OSS Proxy] Listening on http://{srv.server_address[0]}:{srv.server_address[1]}", flush=True)
     try:
         srv.serve_forever()

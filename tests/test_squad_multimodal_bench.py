@@ -21,10 +21,14 @@ import agent_hub
 import eval_bench
 import multimodal
 import opencode_bridge
+import router
 import squad
 
 
 class SquadAndHubTests(unittest.TestCase):
+    def setUp(self) -> None:
+        router.reset_shared_guards()
+
     def test_goldfish_squad_worker_isolation_and_lead_fallback(self) -> None:
         class _Hub:
             def __init__(self) -> None:
@@ -142,3 +146,37 @@ class MultimodalSecurityAndBridgesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Batch2Tests(unittest.TestCase):
+    def test_standard_tokens(self):
+        self.assertEqual(eval_bench._extract_token_counts({"prompt_tokens": 12, "completion_tokens": 3}), (12, 3, 15))
+
+    def test_squad_accounting_and_lead_platform(self):
+        calls = []
+        def dispatch(hub, **kw):
+            calls.append(kw)
+            return {"result": '{"verdict":"PASS"}'}
+        with mock.patch.object(squad.router, "_guarded_dispatch", side_effect=dispatch), mock.patch.object(squad.ledger, "record_call") as record:
+            squad.run_squad(platform="xai", lead_platform="openai", jobs=["short", "a" * 30000], hub=object())
+        workers = [c.kwargs for c in record.call_args_list if c.kwargs.get("tier") == "squad_worker"]
+        self.assertEqual(sorted(w["prompt_chars"] for w in workers), sorted(len(c["prompt"]) for c in calls[:2]))
+        self.assertEqual(max(len(c["prompt"]) for c in calls[:2]), 24000)
+        self.assertEqual(calls[-1]["model"], "gpt-4.1")
+
+
+    def test_bench_majority_and_token_alignment(self):
+        target = eval_bench.parse_target("ollama:local")
+        items = [{"id": "a", "category": "regular", "prompt": "a", "checks": {}}, {"id": "n", "category": "negative_controls", "prompt": "n", "checks": {}}]
+        batch = [{"ok": True, "text": "answer", "usage": {"prompt_tokens": 10}}, {"ok": True, "text": "answer", "usage": {"prompt_tokens": 990}}]
+        result = eval_bench._aggregate_target(target, items, [batch], ["regular"])
+        metrics = result["metrics"]
+        self.assertEqual(metrics["pass_majority_at_k"], metrics["maj_at_k"])
+        self.assertEqual(metrics["pass_per_10k_tokens"], 1000.0)
+
+    def test_reasoning_forwarded(self):
+        import openai_compat_bridge
+        target = eval_bench.parse_target("ollama:local@high")
+        with mock.patch.object(openai_compat_bridge, "batch_query", return_value=[]) as batch:
+            eval_bench._live_execute_target(target, [], max_concurrency=1, timeout=1)
+        self.assertEqual(batch.call_args.kwargs["reasoning_effort"], "high")

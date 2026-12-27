@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 import concurrent.futures
 import json
 import random
@@ -144,7 +146,7 @@ def _build_lead_prompt(*, platform: str, preset: str, task_prompt: str, packed_r
     return (
         f"You are the Team Lead reviewing parallel `{platform}` workers (preset=`{preset}`).\n"
         "Classify findings strictly into:\n"
-        "1) `basic_approved`: verified low-risk style/minor findings settled directly;\n"
+        "1) `basic_approved`: grading suggestions for verified low-risk findings; no automatic code changes;\n"
         "2) `rejected_or_filtered`: ungrounded claims, duplicates, or hallucinations;\n"
         "3) `core_for_principal`: high-impact P0/P1 architectural or security issues requiring Principal review.\n"
         "Return a single JSON object with keys: verdict ('PASS'|'NEEDS_PRINCIPAL_REVIEW'|'BLOCKED'), "
@@ -174,7 +176,7 @@ def format_principal_brief_markdown(report: Dict[str, Any]) -> str:
             lines.append(f"- {item}")
     if not (lead.get("core_for_principal") or []):
         lines.append("- None")
-    lines.extend(["", "## Settled (`basic_approved`)"])
+    lines.extend(["", "## Grading suggestions (`basic_approved`; no automatic code changes)"])
     for item in lead.get("basic_approved") or []:
         lines.append(f"- {item}")
     if not (lead.get("basic_approved") or []):
@@ -304,14 +306,13 @@ def run_squad(
     hub: Any = None,
     state_dir: Optional[Union[str, Path]] = None,
 ) -> Dict[str, Any]:
-    upstream_guard.assert_privacy_clean(prompt)
     norm_plat = agent_hub.AgentHub._normalize_platform(platform)
     if norm_plat not in PLATFORM_SQUAD_DEFAULTS:
         raise ValueError(f"Unsupported squad platform '{platform}'. Choose from {sorted(PLATFORM_SQUAD_DEFAULTS)}")
     cfg = PLATFORM_SQUAD_DEFAULTS[norm_plat]
     eff_worker_model = str(worker_model or cfg["worker_model"])
     eff_lead_plat = agent_hub.AgentHub._normalize_platform(lead_platform or cfg["lead_platform"])
-    eff_lead_model = str(lead_model or cfg["lead_model"])
+    eff_lead_model = str(lead_model or PLATFORM_SQUAD_DEFAULTS.get(eff_lead_plat, {}).get("lead_model") or agent_hub.AgentHub._recommended_model(eff_lead_plat) or "default")
     eff_conc = max(1, min(_MAX_WORKERS_HARD_CAP, int(cfg["max_concurrency"]), int(max_concurrency or cfg["default_concurrency"])))
 
     preset_used, specs = _normalize_worker_specs(
@@ -333,6 +334,8 @@ def run_squad(
             inline_only=True,
             output_format=spec.get("output_format"),
         )
+        # Bound outbound worker input before privacy scanning (24k characters).
+        built = built[:24000]
         upstream_guard.assert_privacy_clean(built)
         spec["built"] = built
     if hub is None:
@@ -345,7 +348,7 @@ def run_squad(
         idx = spec["index"]
         t0 = time.time()
         try:
-            out = hub.dispatch(
+            out = router._guarded_dispatch(hub, is_probe=False,
                 platform=norm_plat,
                 prompt=spec["built"],
                 model=spec["model"],
@@ -366,10 +369,12 @@ def run_squad(
                     ttft_ms=parsed["ttft_ms"],
                     tok_s=parsed["tok_s"],
                     e2e_tok_s=parsed["e2e_tok_s"],
-                    prompt_chars=len(built),
+                    prompt_chars=len(spec["built"]),
                     response_chars=len(parsed["response"]),
                     input_tokens=parsed["input_tokens"],
                     output_tokens=parsed["output_tokens"],
+                    cost_credits=parsed["cost_credits"],
+                    credits_source=parsed["credits_source"],
                     tag=tag or f"squad:{norm_plat}:worker:{spec['name']}",
                     state_dir=state_dir,
                 )
@@ -394,6 +399,7 @@ def run_squad(
         except upstream_guard.PrivacyPreflightError:
             raise
         except Exception as exc:
+            ledger.record_call(caller=caller, tier="squad_worker", platform=norm_plat, model=spec["model"], ok=False, error=upstream_guard.redact_sensitive(str(exc)), state_dir=state_dir)
             return idx, {
                 "index": idx,
                 "name": spec["name"],
@@ -454,6 +460,7 @@ def run_squad(
     else:
         packed_reports = _pack_worker_reports_for_lead(workers_out, max_chars=max_lead_input_chars)
         lead_prompt = _build_lead_prompt(platform=norm_plat, preset=preset_used, task_prompt=prompt or "Review tasks", packed_reports=packed_reports)
+        lead_prompt = lead_prompt[:max(1, int(max_lead_input_chars))]
         upstream_guard.assert_privacy_clean(lead_prompt)
         candidates = [(eff_lead_plat, eff_lead_model)] + (list(cfg.get("lead_fallbacks") or []) if lead_platform is None and lead_model is None else [])
         lead_fallback_from: List[str] = []
@@ -462,7 +469,7 @@ def run_squad(
         for lp, lm in candidates:
             t_lead = time.time()
             try:
-                raw_lead = hub.dispatch(platform=lp, prompt=lead_prompt, model=lm, inline_only=False, timeout=timeout, return_usage=True)
+                raw_lead = router._guarded_dispatch(hub, is_probe=False,platform=lp, prompt=lead_prompt, model=lm, inline_only=False, timeout=timeout, return_usage=True)
                 lead_lat = round(time.time() - t_lead, 3)
                 lead_parsed = router._extract_dispatch_payload(raw_lead, lp, lm, latency_s=lead_lat)
                 used_plat, used_model = lp, lead_parsed["actual_model"]
@@ -472,7 +479,18 @@ def run_squad(
             except Exception as exc:
                 lead_lat = round(time.time() - t_lead, 3)
                 lead_fallback_from.append(f"{lp}:{lm}")
-                lead_err = str(exc)
+                lead_err = upstream_guard.redact_sensitive(str(exc))
+                with contextlib.suppress(Exception):
+                    ledger.record_call(
+                        caller=caller,
+                        tier="squad_lead",
+                        platform=lp,
+                        model=lm,
+                        ok=False,
+                        latency_s=lead_lat,
+                        error=lead_err,
+                        state_dir=state_dir,
+                    )
 
         if lead_parsed is not None:
             parsed_json = agent_hub.extract_json_block(lead_parsed["response"])

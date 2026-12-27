@@ -18,16 +18,17 @@ import urllib.request
 import uuid
 
 if __package__:
-    from . import ledger, openai_compat_bridge, router
+    from . import ledger, openai_compat_bridge, router, upstream_guard
 else:
     import ledger
     import openai_compat_bridge
     import router
+    import upstream_guard
 
 
 CST = timezone(timedelta(hours=8))
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_OUTPUT_DIR = Path(os.environ.get("AIHUB_IMAGE_DIR") or str(_REPO_ROOT / "state" / "generated_images"))
+DEFAULT_OUTPUT_DIR = Path(os.environ.get("AIHUB_IMAGE_DIR") or str(ledger.DEFAULT_STATE_DIR / "generated_images"))
 MAX_IMAGE_BYTES = 15 * 1024 * 1024  # 15 MB
 MAX_IMAGES_PER_REQUEST = 4
 MAX_GEN_COUNT = 4
@@ -61,7 +62,7 @@ VISION_CHAINS: Dict[str, List[Tuple[str, str, Dict[str, Any]]]] = {
 }
 
 IMAGE_GEN_CHAINS: Dict[str, List[Tuple[str, str, Dict[str, Any]]]] = {
-    "gen": [("xai", "grok-2-image", {}), ("openai", "gpt-image-1", {}), ("gemini", "imagen-3.0-generate-002", {})],
+    "gen": [("xai", "grok-2-image", {}), ("openai", "gpt-image-1", {})],
     "edit": [("openai", "gpt-image-1", {})],
 }
 
@@ -200,11 +201,11 @@ def _gemini_vision(model: str, prompt: str, encoded: List[Tuple[str, Dict[str, A
     parts: List[Dict[str, Any]] = [{"text": prompt}]
     for data_url, meta in encoded:
         parts.append({"inlineData": {"mimeType": meta["mime"], "data": data_url.split(",", 1)[1]}})
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     req = urllib.request.Request(
         url,
         data=json.dumps({"contents": [{"parts": parts}]}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -233,19 +234,32 @@ def vision_query(
         raise ValueError("'prompt' must be a non-empty string.")
     encoded = validate_image_inputs(images)
     norm_tier = router.normalize_tier(tier)
-    candidates = [(platform.strip().lower(), model or VISION_CHAINS[norm_tier][0][1])] if platform else [(p, model or m) for p, m, _ in VISION_CHAINS[norm_tier]]
+    if platform:
+        plat = platform.strip().lower()
+        default_model = next((m for chain in [VISION_CHAINS[norm_tier], *VISION_CHAINS.values()] for p, m, _ in chain if p == plat), None)
+        if not model and not default_model:
+            raise ValueError(f"No vision model registered for platform {plat!r}.")
+        candidates = [(plat, model or default_model)]
+    else:
+        candidates = [(p, model or m) for p, m, _ in VISION_CHAINS[norm_tier]]
 
     errors: List[str] = []
     for plat, mod in candidates:
         t0 = time.perf_counter()
+        accounted = False
         try:
-            res = _gemini_vision(mod, prompt, encoded, timeout) if plat == "gemini" else _openai_vision(plat, mod, prompt, encoded, timeout)
+            accounted = True
+            res = router.guarded_call(plat, mod, prompt, lambda plat=plat, mod=mod: _gemini_vision(mod, prompt, encoded, timeout) if plat == "gemini" else _openai_vision(plat, mod, prompt, encoded, timeout), caller=caller, state_dir=state_dir, record_success=False)
+            accounted = False
             res["latency_s"] = round(time.perf_counter() - t0, 3)
             with contextlib.suppress(OSError):
-                ledger.record_call(caller=caller, tier=f"vision:{norm_tier}", platform=plat, model=mod, ok=True, latency_s=res["latency_s"], prompt_chars=len(prompt), response_chars=len(res["response"]), tag=tag, state_dir=state_dir)
+                ledger.record_call(caller=caller, tier=f"vision:{norm_tier}", platform=plat, model=mod, ok=True, latency_s=res["latency_s"], prompt_chars=len(prompt), response_chars=len(res["response"]), cost_credits=0.0 if router._reported_credit_amount(res) is None else router._reported_credit_amount(res), credits_source=(str(res.get("credits_source") or "").strip() or (None if router._reported_credit_amount(res) is not None else ledger.CREDITS_NOT_REPORTED)), tag=tag, state_dir=state_dir)
             return res
         except Exception as exc:
-            errors.append(f"{plat}:{mod} -> {exc}")
+            if not accounted:
+                with contextlib.suppress(OSError):
+                    ledger.record_call(caller=caller, tier=f"vision:{norm_tier}", platform=plat, model=mod, ok=False, latency_s=round(time.perf_counter() - t0, 3), error=upstream_guard.redact_sensitive(str(exc)), tag=tag, state_dir=state_dir)
+            errors.append(f"{plat}:{mod} -> {upstream_guard.redact_sensitive(str(exc))}")
     raise RuntimeError("All vision routes failed: " + "; ".join(errors))
 
 
@@ -269,14 +283,17 @@ def generate_image(
     if not _SAFE_SIZE_RE.match(str(size or "1024x1024")):
         raise ValueError(f"Invalid size '{size}'; expected WxH like '1024x1024'.")
     count = max(1, min(MAX_GEN_COUNT, int(n or 1)))
+    if platform and platform.strip().lower() == "gemini":
+        raise NotImplementedError("Gemini image generation is not supported.")
     if images:
-        validate_image_inputs(images)
+        raise NotImplementedError("Image editing is not supported; input images cannot be ignored.")
     mode = "edit" if images else "gen"
     candidates = [(platform.strip().lower(), model or IMAGE_GEN_CHAINS[mode][0][1])] if platform else [(p, model or m) for p, m, _ in IMAGE_GEN_CHAINS[mode]]
 
     errors: List[str] = []
     for plat, mod in candidates:
         t0 = time.perf_counter()
+        accounted = False
         try:
             cfg = openai_compat_bridge.resolve_provider_config(plat)
             api_key = openai_compat_bridge.resolve_secret_key(plat)
@@ -289,8 +306,12 @@ def generate_image(
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            def send():
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return json.loads(resp.read().decode("utf-8", errors="replace"))
+            accounted = True
+            data = router.guarded_call(plat, mod, prompt, send, caller=caller, state_dir=state_dir, record_success=False)
+            accounted = False
             saved_paths: List[str] = []
             for idx, item in enumerate(data.get("data") or []):
                 b64 = item.get("b64_json")
@@ -305,10 +326,14 @@ def generate_image(
                 raise RuntimeError(f"{plat}:{mod} returned no binary images.")
             lat = round(time.perf_counter() - t0, 3)
             with contextlib.suppress(OSError):
-                ledger.record_call(caller=caller, tier=f"image:{mode}", platform=plat, model=mod, ok=True, latency_s=lat, prompt_chars=len(prompt), response_chars=len(saved_paths), tag=tag, state_dir=state_dir)
+                ledger.record_call(caller=caller, tier=f"image:{mode}", platform=plat, model=mod, ok=True, latency_s=lat, prompt_chars=len(prompt), response_chars=len(saved_paths), credits_source=ledger.CREDITS_NOT_REPORTED, tag=tag, state_dir=state_dir)
             return {"ok": True, "platform": plat, "model": mod, "files": saved_paths, "latency_s": lat}
         except Exception as exc:
-            errors.append(f"{plat}:{mod} -> {exc}")
+            safe = upstream_guard.redact_sensitive(str(exc))
+            if not accounted:
+                with contextlib.suppress(OSError):
+                    ledger.record_call(caller=caller, tier=f"image:{mode}", platform=plat, model=mod, ok=False, latency_s=round(time.perf_counter() - t0, 3), error=safe, tag=tag, state_dir=state_dir)
+            errors.append(f"{plat}:{mod} -> {safe}")
     raise RuntimeError("All image generation routes failed: " + "; ".join(errors))
 
 

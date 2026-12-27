@@ -31,12 +31,19 @@ jobs:
       - name: Run offline unit & integration tests
         run: python -B -m unittest discover -s tests -p "test_*.py" -v
 
-      - name: Prepare build tools
-        run: python -B -m pip install "setuptools>=68" wheel
-
-      - name: Install package offline
-        run: python -B -m pip install --no-index --no-deps --no-build-isolation .
-
-      - name: Smoke test installed CLI
-        working-directory: ${{ runner.temp }}
-        run: aihub --status --offline
+      - name: Verify non-editable installation
+        shell: python
+        run: |
+          import os, pathlib, subprocess, tempfile, venv
+          root = pathlib.Path.cwd()
+          env = pathlib.Path(tempfile.mkdtemp()) / "venv"
+          venv.create(env, with_pip=True)
+          bin = env / ("Scripts" if os.name == "nt" else "bin")
+          py = bin / ("python.exe" if os.name == "nt" else "python")
+          subprocess.run([str(py), "-B", "-m", "pip", "install", "setuptools", "wheel"], check=True)
+          subprocess.run([str(py), "-B", "-m", "pip", "install", "--no-deps", str(root)], check=True)
+          cwd = tempfile.mkdtemp()
+          for command in ["aihub --status --offline", "aihub-bench --dry-run", "aihub-sync --dry-run", "aihub-mcp --help"]:
+              name, *args = command.split()
+              subprocess.run([str(bin / name), *args], cwd=cwd, check=True)
+          subprocess.run([str(py), "-B", "-c", "from scripts import academy, ledger; assert academy.list_lore_docs(); assert 'site-packages' not in str(ledger.DEFAULT_STATE_DIR)"], cwd=cwd, check=True)

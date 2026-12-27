@@ -6,6 +6,7 @@ each tool's own built-in/third-party skills untouched.
 
 from __future__ import annotations
 
+import json
 import argparse
 import os
 import shutil
@@ -95,6 +96,20 @@ def sync_one(skill_dir: Path, target_root: Path, dry_run: bool) -> str:
 
     dst = target_root / skill_dir.name
     dst_present = _is_reparse_point(dst) or dst.exists()
+    marker = dst / ".aihub-managed.json"
+    def _managed_marker_ok(path: Path) -> bool:
+        if _is_reparse_point(path) or not path.is_file():
+            return False
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            return False
+        if not isinstance(data, dict):
+            return False
+        return data.get("managed_by") == "aihub-sync" and data.get("skill") == skill_dir.name
+
+    if dst_present and not _managed_marker_ok(marker):
+        return f"  [SKIP unmanaged] {dst}"
     if dry_run:
         state = "UPDATE" if dst_present else "CREATE"
         return f"  [{state}] {dst}"
@@ -106,6 +121,7 @@ def sync_one(skill_dir: Path, target_root: Path, dry_run: bool) -> str:
 
     try:
         shutil.copytree(skill_dir, staging, ignore=IGNORE_PATTERNS)
+        (staging / ".aihub-managed.json").write_text(json.dumps({"managed_by": "aihub-sync", "skill": skill_dir.name}) + "\n", encoding="utf-8", newline="\n")
         if _is_reparse_point(dst):
             _remove_reparse_point(dst)
         elif dst.exists():
@@ -137,6 +153,11 @@ def sync_one(skill_dir: Path, target_root: Path, dry_run: bool) -> str:
 
 
 def main() -> int:
+    if __package__:
+        from .env_loader import load_env
+    else:
+        from env_loader import load_env
+    load_env()
     parser = argparse.ArgumentParser(description="Sync shared skills from repo skills/ directory")
     parser.add_argument("--dry-run", action="store_true", help="Preview changes without modifying disk")
     parser.add_argument("--only", help="Comma-separated skill names to sync (default: all)")

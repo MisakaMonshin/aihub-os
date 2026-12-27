@@ -5,6 +5,32 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 > 简体中文：`AIHub-OSS` 公开开源版更新记录（按版本倒序，零密钥、零隐私）。
 
+## [2.5.0] - 2026-12-27
+
+### Security
+- Require proxy authentication, restrict browser origins, and redact errors.
+- Guard crew and multimodal dispatch, strengthen privacy checks, contain context paths, and prevent stream replay retries.
+- Send the Gemini API key in the `x-goog-api-key` header instead of the request URL.
+
+### Fixed
+- Skip cooled routes unless every candidate is cooled, then probe only the earliest expiry.
+- Honor provider default-model environment variables, prefer channels that have keys, and make `allow_paid` exclude paid routes.
+- Record unknown upstream cost as unreported instead of a known zero, while keeping a reported `0.0`.
+- Keep squad worker prompt accounting aligned with the text actually sent, and use the lead platform default model when `lead_platform` is set without `lead_model`.
+- Read OpenAI `prompt_tokens` and `completion_tokens`, name pass-majority scoring `pass_majority@k`, keep negative controls when `--limit` is set, and forward `@reasoning`.
+- Keep multi-turn message roles for OpenAI-compatible upstreams and stop forcing the `INLINE_ONLY_RULE` preamble. Unsupported roles such as `tool` or `function` return HTTP 400. Image requests send a role-labeled plain-text transcript.
+- Choose a Gemini vision model when `platform="gemini"`. Reject Gemini image generation and image edits with `NotImplementedError` instead of falling back to text-to-image.
+- Load `.env` from the working directory and project root without overriding existing environment variables.
+- Make `aihub-mcp --help` and `--version` exit without waiting on stdin. Reject MCP argument schema violations with JSON-RPC `-32602`.
+- Skip skill destinations that are not marked as managed by `aihub-sync`.
+
+### Changed
+- Document the proxy as plain-text routing that does not pass IDE tools or `tool_calls`.
+- Mark `docs/GEMINI_LOCAL_MCP_GUIDE.md` as an external companion guide.
+- Store default runtime state under the user profile, or `AIHUB_STATE_DIR`, instead of the install directory.
+- Bundle `benchmarks/golden_v1.json`, `academy/lore/*`, and `skills/*` in the package.
+- Unify the reported version as `2.5.0`.
+
 ## [2.4.0] - 2026-12-27
 
 ### Added

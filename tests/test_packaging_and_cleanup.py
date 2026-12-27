@@ -16,7 +16,7 @@ class PackagingTests(unittest.TestCase):
     def test_console_scripts(self):
         config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         self.assertEqual(config["project"]["dependencies"], [])
-        self.assertEqual(config["tool"]["setuptools"]["packages"]["find"]["include"], ["scripts"])
+        self.assertEqual(config["tool"]["setuptools"]["packages"]["find"]["include"], ["scripts", "benchmarks", "academy", "skills"])
         entries = config["project"]["scripts"]
         expected = {
             "aihub": "agent_hub",

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-AIHub-OSS Unified Multi-Provider Dispatcher & CLI
+AIHub-OSS Unified Multi-Provider Dispatcher & CLI (v2.5.0)
 =================================================
 Zero-dependency Python 3.12 router and orchestrator across:
 - xAI Grok (`xai`)
@@ -28,6 +28,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(BASE_DIR)
+
+__version__ = "2.5.0"
 
 ROLE_PRESETS: Dict[str, str] = {
     "reviewer": (
@@ -105,16 +107,11 @@ def parse_file_spec(spec: Union[str, Tuple[str, Optional[int], Optional[int]], D
 
 
 def _resolve_context_path(raw_path: str, base_dir: Optional[str] = None) -> Path:
-    p = Path(raw_path)
-    if p.is_absolute():
-        return p
-    search_roots = [Path(base_dir)] if base_dir else []
-    search_roots.extend([Path.cwd(), Path(REPO_ROOT)])
-    for root in search_roots:
-        candidate = root / p
-        if candidate.exists():
-            return candidate
-    return Path(base_dir or REPO_ROOT) / p
+    root = Path(base_dir or REPO_ROOT).resolve()
+    candidate = (root / raw_path).resolve()
+    if not candidate.is_relative_to(root):
+        raise PermissionError("Context path escapes root")
+    return candidate
 
 
 def pack_context_files(
@@ -299,6 +296,7 @@ class AgentHub:
             provider=provider,
             timeout=kwargs.get("timeout", 120),
             as_dict=bool(kwargs.get("return_usage", False) or kwargs.get("as_dict", False)),
+            messages=kwargs.get("messages"),
         )
 
     def _dispatch_opencode(self, prompt: str, model: Optional[str] = None, **kwargs: Any) -> Any:
@@ -320,6 +318,7 @@ class AgentHub:
                 "platform": "opencode",
                 "model": res.get("model"),
                 "usage": res.get("tokens") or {},
+                "cost": res.get("cost"),
                 "elapsed_sec": res.get("elapsed_sec"),
                 "latency_s": res.get("elapsed_sec"),
                 "ttft_ms": res.get("ttft_ms"),
@@ -346,6 +345,8 @@ class AgentHub:
         norm = self._normalize_platform(platform)
         if norm not in self.available_platforms:
             raise ValueError(f"Unknown platform '{platform}'. Choose from {sorted(self.available_platforms)}")
+        if not allow_paid and is_paid_route(norm, model or self._recommended_model(norm)):
+            raise ValueError(f"Paid platform {norm!r} refused: allow_paid=False")
         effective_inline = bool(inline_only) if inline_only is not None else True
         if role or context_files or context_text or output_format or effective_inline:
             prompt = build_worker_prompt(
@@ -357,8 +358,38 @@ class AgentHub:
                 output_format=output_format,
                 base_dir=kwargs.get("cwd"),
             )
+        messages = kwargs.pop("messages", None)
+        if messages:
+            if norm == "opencode":
+                # OpenCode CLI accepts one plain-text prompt; keep role labels in that text.
+                prompt = "\n\n".join(f"[{m.get('role', 'user')}]\n{m.get('content', '')}" for m in messages)
+            else:
+                kwargs["messages"] = messages
         handler = self.available_platforms[norm]
         return handler(prompt=prompt, model=model, **kwargs) if model else handler(prompt=prompt, **kwargs)
+
+    def _guarded_crew_dispatch(self, **kwargs):
+        """Final outbound crew prompt through shared privacy + guard + failure ledger."""
+        if __package__:
+            from . import router
+        else:
+            import router
+        platform = kwargs.pop("platform")
+        model = kwargs.pop("model", None)
+        prompt = str(kwargs.pop("prompt") or "")
+        state_dir = kwargs.pop("state_dir", None)
+        for k in ("role", "context_files", "context_text", "output_format"):
+            kwargs.pop(k, None)
+        kwargs.pop("inline_only", None)
+        return router.guarded_call(
+            platform,
+            model,
+            prompt,
+            lambda: self.dispatch(platform=platform, prompt=prompt, model=model, inline_only=False, **kwargs),
+            caller="crew",
+            state_dir=state_dir,
+            record_success=True,
+        )
 
     def dispatch_batch(
         self,
@@ -444,7 +475,7 @@ class AgentHub:
             )
             t0 = time.time()
             try:
-                out = self.dispatch(
+                out = self._guarded_crew_dispatch(
                     platform=norm,
                     prompt=built,
                     model=mod,
@@ -536,17 +567,21 @@ class AgentHub:
             mod = job.get("model") or self._recommended_model(plat)
             name = str(job.get("name") or f"{plat}:{mod}")
             task = str(job.get("task") or job.get("prompt") or "").strip()
+            built = build_worker_prompt(
+                task=task,
+                role=job.get("role"),
+                context_files=job.get("context_files"),
+                context_text=job.get("context_text"),
+                inline_only=bool(inline_only if job.get("inline_only") is None else job["inline_only"]),
+                output_format=job.get("output_format"),
+                base_dir=cwd,
+            )
             t0 = time.time()
             try:
-                out = self.dispatch(
+                out = self._guarded_crew_dispatch(
                     platform=plat,
-                    prompt=task,
+                    prompt=built,
                     model=mod,
-                    role=job.get("role"),
-                    context_files=job.get("context_files"),
-                    context_text=job.get("context_text"),
-                    inline_only=inline_only if job.get("inline_only") is None else bool(job["inline_only"]),
-                    output_format=job.get("output_format"),
                     timeout=timeout,
                     cwd=cwd,
                     return_usage=True,
@@ -612,7 +647,13 @@ class AgentHub:
 
 
 def main() -> int:
+    if __package__:
+        from .env_loader import load_env
+    else:
+        from env_loader import load_env
+    load_env()
     parser = argparse.ArgumentParser(description="AIHub-OSS Multi-Provider Semantic Router & Multi-Agent CLI")
+    parser.add_argument("--version", action="version", version=f"aihub {__version__}")
     parser.add_argument("--status", action="store_true", help="Show provider readiness and model matrix")
     parser.add_argument("--offline", action="store_true", help="Check status offline without live API requests")
     parser.add_argument("--tier", choices=["free", "flash", "pro", "flagship", "0x", "fast", "main", "hard"], default=None)
@@ -672,3 +713,20 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def is_paid_route(platform: str, model: Optional[str]) -> bool:
+    """Conservative paid-channel policy shared by dispatch and tier selection."""
+    platform = AgentHub._normalize_platform(platform)
+    if platform == "ollama":
+        return False
+    if platform == "opencode":
+        return not str(model or "").endswith("-free")
+    if __package__:
+        from . import openai_compat_bridge
+    else:
+        import openai_compat_bridge
+    if platform in openai_compat_bridge.PROVIDERS:
+        cfg = openai_compat_bridge.resolve_provider_config(platform)
+        return bool(cfg["requires_key"] or cfg["has_api_key"])
+    return True

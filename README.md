@@ -97,15 +97,47 @@ python -B scripts/agent_hub.py --squad --squad-platform xai --squad-preset goldf
 
 ### 3. Start Local OpenAI-Compatible Proxy (`127.0.0.1:8787`)
 
-```bash
+Replace the placeholder with a private local token. Start the proxy in one terminal.
+
+```powershell
+$env:AIHUB_PROXY_API_KEY = "replace-with-local-token"
 python -B scripts/openai_proxy.py --host 127.0.0.1 --port 8787
 ```
 
 ```bash
+export AIHUB_PROXY_API_KEY="replace-with-local-token"
+python -B scripts/openai_proxy.py --host 127.0.0.1 --port 8787
+```
+
+By default, a missing or incorrect Bearer token returns HTTP `401 Unauthorized`. If `AIHUB_PROXY_API_KEY` is unset or blank after environment loading, the CLI generates a temporary token and prints the Authorization header. Calling `create_server()` directly skips generation and returns 401 for protected requests until a key is set.
+
+**Check local auth first.** In a second terminal, set the same token. Expect HTTP `200 OK` and a JSON model list. No upstream API key is needed.
+
+```powershell
+$env:AIHUB_PROXY_API_KEY = "replace-with-local-token"
+curl.exe -i http://127.0.0.1:8787/v1/models -H "Authorization: Bearer $env:AIHUB_PROXY_API_KEY"
+```
+
+```bash
+export AIHUB_PROXY_API_KEY="replace-with-local-token"
+curl -i http://127.0.0.1:8787/v1/models -H "Authorization: Bearer ${AIHUB_PROXY_API_KEY}"
+```
+
+**Try chat next.** For a real completion, configure an upstream API key in the proxy environment (step 1) before starting the proxy.
+
+```powershell
+'{"model":"tier/pro","messages":[{"role":"user","content":"Hello Grok!"}],"stream":true}' |
+  curl.exe http://127.0.0.1:8787/v1/chat/completions -H "Authorization: Bearer $env:AIHUB_PROXY_API_KEY" -H "Content-Type: application/json" --data-binary "@-"
+```
+
+```bash
 curl http://127.0.0.1:8787/v1/chat/completions \
+  -H "Authorization: Bearer ${AIHUB_PROXY_API_KEY}" \
   -H "Content-Type: application/json" \
   -d '{"model":"tier/pro","messages":[{"role":"user","content":"Hello Grok!"}],"stream":true}'
 ```
+
+Troubleshooting — [Proxy 401](docs/cases/proxy_auth_doc_bug.md) · [Ledger write failures](docs/cases/ledger_io_fault_isolation.md)
 
 ### 4. Register as a Native MCP Server
 
